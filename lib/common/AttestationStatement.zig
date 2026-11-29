@@ -49,23 +49,11 @@ pub const AttestationStatement = union(fido.common.AttestationStatementFormatIde
         }
     }
 
-    pub fn cborStringify(self: *const @This(), options: cbor.Options, out: *std.Io.Writer) !void {
-        return cbor.stringify(self, .{
-            .allocator = options.allocator,
-            .ignore_override = true,
+    pub fn cborSettings() cbor.DataItem.Settings {
+        return .{
             .field_settings = &.{
                 .{ .name = "alg", .value_options = .{ .enum_serialization_type = .Integer } },
             },
-        }, out);
-    }
-
-    pub fn cborParse(item: cbor.DataItem, options: cbor.Options) !@This() {
-        return try cbor.parse(@This(), item, .{
-            .allocator = options.allocator,
-            .ignore_override = true, // prevent infinite loops
-            .field_settings = &.{
-                .{ .name = "alg", .value_options = .{ .enum_serialization_type = .Integer } },
-            },
-        });
+        };
     }
 };

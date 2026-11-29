@@ -1,7 +1,5 @@
 const std = @import("std");
 
-pub const VERSION: []const u8 = "0.3.5";
-
 /// Used by multiple data types
 pub const common = struct {
     /// Representation of a relying party
@@ -108,7 +106,7 @@ pub const ctap = struct {
         /// Used by multiple data types
         pub const common = struct {
             /// Result of calling authenticate(pinUvAuthToken, clientDataHash)
-            pub const PinUvAuthParam = @import("common/data_types.zig").ABS32B;
+            pub const PinUvAuthParam = @import("ctap/pinuv/PinUvAuth.zig").AuthenticateValue;
 
             /// PIN protocol versions
             pub const PinProtocol = enum(u16) {

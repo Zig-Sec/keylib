@@ -7,6 +7,11 @@ const HmacSha256 = std.crypto.auth.hmac.sha2.HmacSha256;
 
 pub const HmacSecretTag = enum { create, get, output };
 
+pub const Secret = union(enum) {
+    one_salt: [48]u8,
+    two_salt: [80]u8,
+};
+
 pub const HmacSecretGet = struct {
     /// Public key of platform key-agreement key (also used by pinUv protocol)
     keyAgreement: cbor.cose.Key,
@@ -14,12 +19,18 @@ pub const HmacSecretGet = struct {
     /// using the shared secret as follows:
     ///     One salt case: encrypt(shared secret, salt1)
     ///     Two salt case: encrypt(shared secret, salt1 || salt2)
-    saltEnc: dt.ABS80B,
+    saltEnc: []const u8,
     /// authenticate(shared secret, saltEnc)
-    saltAuth: dt.ABS32B,
+    saltAuth: []const u8,
     /// As selected when getting the shared secret. CTAP2.1 platforms MUST include this
     /// parameter if the value of pinUvAuthProtocol is not 1.
     pinUvAuthProtocol: ?fido.ctap.pinuv.common.PinProtocol = null,
+
+    pub fn deinit(self: *const @This(), allocator: std.mem.Allocator) void {
+        allocator.free(self.saltEnc);
+        allocator.free(self.saltAuth);
+        self.keyAgreement.deinit(allocator);
+    }
 
     pub fn generate(
         self: *const @This(),
@@ -27,7 +38,7 @@ pub const HmacSecretGet = struct {
         auth: *fido.ctap.authenticator.Auth,
         cred: *const fido.ctap.authenticator.Credential,
         uv: bool,
-    ) ?dt.ABS80B {
+    ) ?Secret {
         // Call decapsulate on the provided platform key-agreement key
         const shared_secret = auth.token.ecdh(self.keyAgreement) catch {
             status.* = fido.ctap.StatusCodes.ctap1_err_invalid_parameter;
@@ -37,14 +48,12 @@ pub const HmacSecretGet = struct {
         // Verify saltEnc with the siganture saltAuth
         if (!auth.token.verify( // salt1 || salt2
             shared_secret.get(),
-            self.saltEnc.get(),
-            self.saltAuth.get(),
+            self.saltEnc,
+            self.saltAuth,
         )) {
             status.* = .ctap2_err_pin_auth_invalid;
             return null;
         }
-
-        var r: ?dt.ABS80B = null;
 
         // The authenticator chooses which CredRandom to use for next step
         // based on whether user verification was done or not in above steps.
@@ -71,7 +80,7 @@ pub const HmacSecretGet = struct {
             auth.token.decrypt(
                 shared_secret.get(),
                 &@"salt1 || salt2",
-                self.saltEnc.get(),
+                self.saltEnc,
             );
 
             const salt1 = @"salt1 || salt2"[0..32];
@@ -95,14 +104,14 @@ pub const HmacSecretGet = struct {
                 &in,
             );
 
-            r = dt.ABS80B.fromSlice(&out) catch unreachable;
+            return .{ .two_salt = out };
         } else if (self.saltEnc.len == (32 + 16)) {
             // Decrypt saltEnc to obtain
             var salt1: [32]u8 = undefined;
             auth.token.decrypt(
                 shared_secret.get(),
                 &salt1,
-                self.saltEnc.get(),
+                self.saltEnc,
             );
 
             var output1: [32]u8 = undefined;
@@ -116,45 +125,34 @@ pub const HmacSecretGet = struct {
                 &output1,
             );
 
-            r = dt.ABS80B.fromSlice(&out) catch unreachable;
+            return .{ .one_salt = out };
         } else {
             status.* = .ctap1_err_invalid_parameter;
             return null;
         }
-
-        return r;
     }
 
-    pub fn cborStringify(self: *const @This(), options: cbor.Options, out: *std.Io.Writer) !void {
-        _ = options;
-
-        try cbor.stringify(self.*, .{
+    pub fn cborSettings() cbor.DataItem.Settings {
+        return .{
             .field_settings = &.{
                 .{ .name = "keyAgreement", .field_options = .{ .alias = "1", .serialization_type = .Integer } },
                 .{ .name = "saltEnc", .field_options = .{ .alias = "2", .serialization_type = .Integer } },
                 .{ .name = "saltAuth", .field_options = .{ .alias = "3", .serialization_type = .Integer } },
                 .{ .name = "pinUvAuthProtocol", .field_options = .{ .alias = "4", .serialization_type = .Integer } },
             },
-            .ignore_override = true,
-        }, out);
-    }
-
-    pub fn cborParse(item: cbor.DataItem, options: cbor.Options) !@This() {
-        return try cbor.parse(@This(), item, .{
-            .allocator = options.allocator,
-            .field_settings = &.{
-                .{ .name = "keyAgreement", .field_options = .{ .alias = "1", .serialization_type = .Integer } },
-                .{ .name = "saltEnc", .field_options = .{ .alias = "2", .serialization_type = .Integer } },
-                .{ .name = "saltAuth", .field_options = .{ .alias = "3", .serialization_type = .Integer } },
-                .{ .name = "pinUvAuthProtocol", .field_options = .{ .alias = "4", .serialization_type = .Integer } },
-            },
-            .ignore_override = true,
-        });
+        };
     }
 };
 
 pub const HmacSecret = union(HmacSecretTag) {
     create: bool,
     get: HmacSecretGet,
-    output: dt.ABS80B,
+    output: Secret,
+
+    pub fn deinit(self: *const @This(), allocator: std.mem.Allocator) void {
+        switch (self.*) {
+            .get => |v| v.deinit(allocator),
+            else => {},
+        }
+    }
 };
