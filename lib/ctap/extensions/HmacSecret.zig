@@ -138,7 +138,7 @@ pub const HmacSecretGet = struct {
                 .{ .name = "keyAgreement", .field_options = .{ .alias = "1", .serialization_type = .Integer } },
                 .{ .name = "saltEnc", .field_options = .{ .alias = "2", .serialization_type = .Integer } },
                 .{ .name = "saltAuth", .field_options = .{ .alias = "3", .serialization_type = .Integer } },
-                .{ .name = "pinUvAuthProtocol", .field_options = .{ .alias = "4", .serialization_type = .Integer } },
+                .{ .name = "pinUvAuthProtocol", .field_options = .{ .alias = "4", .serialization_type = .Integer }, .value_options = .{ .enum_serialization_type = .Integer } },
             },
         };
     }
