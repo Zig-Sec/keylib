@@ -23,6 +23,14 @@ pub const AttestationStatement = union(fido.common.AttestationStatementFormatIde
         // each encoded in X.509 format. The attestation certificate attestnCert MUST be
         // the first element in the array.
         x5c: ?[]const []const u8 = null,
+
+        pub fn cborSettings() cbor.DataItem.Settings {
+            return .{
+                .field_settings = &.{
+                    .{ .name = "alg", .value_options = .{ .enum_serialization_type = .Integer } },
+                },
+            };
+        }
     },
     tpm: struct {}, // TODO: implement
     @"android-key": struct {}, // TODO: implement
@@ -47,13 +55,5 @@ pub const AttestationStatement = union(fido.common.AttestationStatementFormatIde
             },
             else => {},
         }
-    }
-
-    pub fn cborSettings() cbor.DataItem.Settings {
-        return .{
-            .field_settings = &.{
-                .{ .name = "alg", .value_options = .{ .enum_serialization_type = .Integer } },
-            },
-        };
     }
 };
