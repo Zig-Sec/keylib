@@ -31,9 +31,10 @@ pub const create = struct {
 
             // Translate attestation object BEGIN
 
-            const ao_ = try cbor.parse(
+            var reader = std.Io.Reader.fixed(attestationObject);
+            var di = try cbor.DataItem.new(&reader);
+            const ao_ = try di.decode(
                 client.MakeCredentialResponse,
-                try cbor.DataItem.new(attestationObject),
                 .{ .allocator = allocator },
             );
             defer ao_.deinit(allocator);

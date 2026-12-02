@@ -32,7 +32,10 @@ pub const Promise = struct {
                 .pending => error.Pending,
                 .rejected => error.Rejected,
                 .fulfilled => |data| blk: {
-                    break :blk try cbor.parse(T, try cbor.DataItem.new(data[1..]), .{ .allocator = a });
+                    var reader = std.Io.Reader.fixed(data[1..]);
+                    var di = try cbor.DataItem.new(&reader);
+
+                    break :blk try di.decode(T, .{ .allocator = a });
                 },
             };
         }
@@ -363,25 +366,28 @@ pub const credentials = struct {
         const rp = try keylib.common.RelyingParty.new(
             params.rpId,
             params.rpName,
+            allocator,
         );
 
         const user = try keylib.common.User.new(
             params.userId,
             params.userName,
             params.userDisplayName,
+            allocator,
         );
 
         var mc = keylib.ctap.request.MakeCredential{
             .clientDataHash = client_data_hash,
             .rp = rp,
             .user = user,
-            .pubKeyCredParams = (try keylib.common.dt.ABSPublicKeyCredentialParameters.fromSlice(params.type)).?,
+            .pubKeyCredParams = try allocator.dupe(keylib.common.PublicKeyCredentialParameters, params.type),
             .options = .{
                 .rk = params.rk,
                 .up = null,
                 .uv = null, // uv must not be set when using pinUvAuthParam
             },
         };
+        defer mc.deinit(allocator);
 
         mc.pinUvAuthParam = switch (pinUvAuthProtocol) {
             .V1 => PinUvAuth.authenticate_v1(
@@ -403,7 +409,7 @@ pub const credentials = struct {
         defer arr.deinit();
 
         try arr.writer.writeByte(0x01);
-        try cbor.stringify(mc, .{}, &arr.writer);
+        try cbor.DataItem.encode(&arr.writer, mc, .{});
 
         //std.debug.print("{x}\n", .{arr.written()});
 
@@ -438,14 +444,15 @@ pub const credentials = struct {
         // ===========================
 
         var ga = keylib.ctap.request.GetAssertion{
-            .rpId = (try keylib.common.dt.ABS128T.fromSlice(params.rpId)).?,
+            .rpId = try allocator.dupe(u8, params.rpId),
             .clientDataHash = client_data_hash,
-            .allowList = if (params.allowList) |al| try .fromSlice(al) else null,
+            .allowList = if (params.allowList) |al| try allocator.dupe(keylib.common.PublicKeyCredentialDescriptor, al) else null,
             .options = .{
                 .up = null,
                 .uv = null, // uv must not be set when using pinUvAuthParam
             },
         };
+        defer ga.deinit(allocator);
 
         ga.pinUvAuthParam = switch (pinUvAuthProtocol) {
             .V1 => PinUvAuth.authenticate_v1(
@@ -467,7 +474,7 @@ pub const credentials = struct {
         defer arr.deinit();
 
         try arr.writer.writeByte(0x02);
-        try cbor.stringify(ga, .{}, &arr.writer);
+        try cbor.DataItem.encode(&arr.writer, ga, .{});
 
         //std.debug.print("{x}\n", .{arr.written()});
 
@@ -578,7 +585,7 @@ pub const client_pin = struct {
     pub const Encapsulation = struct {
         version: keylib.ctap.pinuv.common.PinProtocol,
         platform_key_agreement_key: keylib.ctap.crypto.dh.EcdhP256.KeyPair,
-        shared_secret: keylib.common.dt.ABS64B = undefined,
+        shared_secret: keylib.ctap.pinuv.PinUvAuth.KdfValue = undefined,
     };
 
     pub fn encapsulate(
@@ -624,12 +631,13 @@ pub const client_pin = struct {
             .pinUvAuthProtocol = version,
             .subCommand = .getKeyAgreement,
         };
+        defer request.deinit(a);
 
         var arr = std.Io.Writer.Allocating.init(a);
         defer arr.deinit();
 
         try arr.writer.writeByte(cmd);
-        try cbor.stringify(request, .{}, &arr.writer);
+        try cbor.DataItem.encode(&arr.writer, request, .{});
 
         try t.write(arr.written());
 
@@ -640,10 +648,13 @@ pub const client_pin = struct {
                 return err.errorFromInt(response[0]);
             }
 
-            const cpr = try cbor.parse(ClientPinResponse, try cbor.DataItem.new(response[1..]), .{
+            var reader = std.Io.Reader.fixed(response[1..]);
+            var di = try cbor.DataItem.new(&reader);
+
+            const cpr = try di.decode(ClientPinResponse, .{
                 .allocator = a,
             });
-            defer if (cpr.keyAgreement) |ka| ka.deinit(a);
+            defer cpr.deinit(a);
 
             if (cpr.keyAgreement == null) return error.MissingPar;
 
@@ -690,7 +701,7 @@ pub const client_pin = struct {
                 a,
             ),
         };
-        defer request.keyAgreement.?.deinit(a);
+        defer request.deinit(a);
 
         var paddedPin: [64]u8 = @splat(0);
         @memcpy(paddedPin[0..newPin.len], newPin);
@@ -701,44 +712,60 @@ pub const client_pin = struct {
                 // Encrypt PIN hash
                 const iv: [16]u8 = @splat(0);
 
+                const shared_secret = switch (e.shared_secret) {
+                    .v1 => |v| v,
+                    else => return error.MissingSharedSecret,
+                };
+
                 // Encrypt padded PIN
                 PinUvAuth._encrypt(
                     iv,
-                    e.shared_secret.get()[0..32].*,
+                    shared_secret,
                     _newPinEnc[0..64],
                     &paddedPin,
                 );
-                request.newPinEnc = try keylib.common.dt.ABS80B.fromSlice(
+                request.newPinEnc = try a.dupe(
+                    u8,
                     _newPinEnc[0..64],
                 );
             },
             .V2 => {
                 // Encrypt padded PIN
                 try io.randomSecure(_newPinEnc[0..16]);
+
+                const shared_secret = switch (e.shared_secret) {
+                    .v2 => |v| v,
+                    else => return error.MissingSharedSecret,
+                };
+
                 PinUvAuth._encrypt(
                     _newPinEnc[0..16].*,
-                    e.shared_secret.get()[32..64].*,
+                    shared_secret[32..64].*,
                     _newPinEnc[16..80],
                     &paddedPin,
                 );
-                request.newPinEnc = try keylib.common.dt.ABS80B.fromSlice(
+                request.newPinEnc = try a.dupe(
+                    u8,
                     _newPinEnc[0..80],
                 );
             },
         }
 
         const param = switch (e.version) {
-            .V1 => PinUvAuth.authenticate_v1(e.shared_secret.get(), request.newPinEnc.?.get()),
-            .V2 => PinUvAuth.authenticate_v2(e.shared_secret.get(), request.newPinEnc.?.get()),
+            .V1 => PinUvAuth.authenticate_v1(&e.shared_secret.v1, request.newPinEnc.?),
+            .V2 => PinUvAuth.authenticate_v2(&e.shared_secret.v2, request.newPinEnc.?),
         };
-        request.pinUvAuthParam = param;
+        switch (param) {
+            .v1 => |val| request.pinUvAuthParam = try a.dupe(u8, &val),
+            .v2 => |val| request.pinUvAuthParam = try a.dupe(u8, &val),
+        }
 
         // Serialize request
         var arr = std.Io.Writer.Allocating.init(a);
         defer arr.deinit();
 
         try arr.writer.writeByte(cmd);
-        try cbor.stringify(request, .{}, &arr.writer);
+        try cbor.DataItem.encode(&arr.writer, request, .{});
 
         try t.write(arr.written());
 
@@ -773,7 +800,7 @@ pub const client_pin = struct {
                 a,
             ),
         };
-        defer request.keyAgreement.?.deinit(a);
+        defer request.deinit(a);
 
         // Calculate: pinHashEnc: The result of calling
         //            encrypt(shared secret, LEFT(SHA-256(curPin), 16))
@@ -797,24 +824,32 @@ pub const client_pin = struct {
             .V1 => {
                 // Encrypt PIN hash
                 const iv: [16]u8 = @splat(0);
+
+                const shared_secret = switch (e.shared_secret) {
+                    .v1 => |v| v,
+                    else => return error.MissingSharedSecret,
+                };
+
                 PinUvAuth._encrypt(
                     iv,
-                    e.shared_secret.get()[0..32].*,
+                    shared_secret,
                     _pinHashEnc[0..16],
                     pin_hash_left,
                 );
-                request.pinHashEnc = try keylib.common.dt.ABS32B.fromSlice(
+                request.pinHashEnc = try a.dupe(
+                    u8,
                     _pinHashEnc[0..16],
                 );
 
                 // Encrypt padded PIN
                 PinUvAuth._encrypt(
                     iv,
-                    e.shared_secret.get()[0..32].*,
+                    shared_secret,
                     _newPinEnc[0..64],
                     &paddedPin,
                 );
-                request.newPinEnc = try keylib.common.dt.ABS80B.fromSlice(
+                request.newPinEnc = try a.dupe(
+                    u8,
                     _newPinEnc[0..64],
                 );
 
@@ -824,13 +859,20 @@ pub const client_pin = struct {
             .V2 => {
                 // Encrypt PIN hash
                 try io.randomSecure(_pinHashEnc[0..16]);
+
+                const shared_secret = switch (e.shared_secret) {
+                    .v2 => |v| v,
+                    else => return error.MissingSharedSecret,
+                };
+
                 PinUvAuth._encrypt(
                     _pinHashEnc[0..16].*,
-                    e.shared_secret.get()[32..64].*,
+                    shared_secret[32..64].*,
                     _pinHashEnc[16..32],
                     pin_hash_left,
                 );
-                request.pinHashEnc = try keylib.common.dt.ABS32B.fromSlice(
+                request.pinHashEnc = try a.dupe(
+                    u8,
                     _pinHashEnc[0..32],
                 );
 
@@ -838,11 +880,12 @@ pub const client_pin = struct {
                 try io.randomSecure(_newPinEnc[0..16]);
                 PinUvAuth._encrypt(
                     _newPinEnc[0..16].*,
-                    e.shared_secret.get()[32..64].*,
+                    shared_secret[32..64].*,
                     _newPinEnc[16..80],
                     &paddedPin,
                 );
-                request.newPinEnc = try keylib.common.dt.ABS80B.fromSlice(
+                request.newPinEnc = try a.dupe(
+                    u8,
                     _newPinEnc[0..80],
                 );
 
@@ -852,17 +895,17 @@ pub const client_pin = struct {
         }
 
         const param = switch (e.version) {
-            .V1 => PinUvAuth.authenticate_v1(e.shared_secret.get(), @"newPinEnc || pinHashEnc".items),
-            .V2 => PinUvAuth.authenticate_v2(e.shared_secret.get(), @"newPinEnc || pinHashEnc".items),
+            .V1 => PinUvAuth.authenticate_v1(e.shared_secret.v1[0..], @"newPinEnc || pinHashEnc".items),
+            .V2 => PinUvAuth.authenticate_v2(e.shared_secret.v2[0..], @"newPinEnc || pinHashEnc".items),
         };
-        request.pinUvAuthParam = param;
+        request.pinUvAuthParam = try a.dupe(u8, param.get());
 
         // Serialize request
         var arr = std.Io.Writer.Allocating.init(a);
         defer arr.deinit();
 
         try arr.writer.writeByte(cmd);
-        try cbor.stringify(request, .{}, &arr.writer);
+        try cbor.DataItem.encode(&arr.writer, request, .{});
 
         try t.write(arr.written());
 
@@ -886,7 +929,7 @@ pub const client_pin = struct {
                 a,
             ),
         };
-        defer request.keyAgreement.?.deinit(a);
+        defer request.deinit(a);
 
         var pin_hash: [Sha256.digest_length]u8 = undefined;
         Sha256.hash(pin, &pin_hash, .{});
@@ -897,9 +940,15 @@ pub const client_pin = struct {
         switch (e.version) {
             .V1 => {
                 const iv: [16]u8 = @splat(0);
+
+                const shared_secret = switch (e.shared_secret) {
+                    .v1 => |v| v,
+                    else => return error.MissingSharedSecret,
+                };
+
                 PinUvAuth._encrypt(
                     iv,
-                    e.shared_secret.get()[0..32].*,
+                    shared_secret,
                     _pinHashEnc[0..16],
                     pin_hash_left,
                 );
@@ -907,22 +956,28 @@ pub const client_pin = struct {
             },
             .V2 => {
                 try io.randomSecure(_pinHashEnc[0..16]);
+
+                const shared_secret = switch (e.shared_secret) {
+                    .v2 => |v| v,
+                    else => return error.MissingSharedSecret,
+                };
+
                 PinUvAuth._encrypt(
                     _pinHashEnc[0..16].*,
-                    e.shared_secret.get()[32..64].*,
+                    shared_secret[32..64].*,
                     _pinHashEnc[16..32],
                     pin_hash_left,
                 );
                 pinHashEnc = _pinHashEnc[0..32];
             },
         }
-        request.pinHashEnc = try keylib.common.dt.ABS32B.fromSlice(pinHashEnc);
+        request.pinHashEnc = try a.dupe(u8, pinHashEnc);
 
         var arr = std.Io.Writer.Allocating.init(a);
         defer arr.deinit();
 
         try arr.writer.writeByte(cmd);
-        try cbor.stringify(request, .{}, &arr.writer);
+        try cbor.DataItem.encode(&arr.writer, request, .{});
 
         try t.write(arr.written());
 
@@ -933,8 +988,13 @@ pub const client_pin = struct {
                 return err.errorFromInt(response[0]);
             }
 
-            const cpr = try cbor.parse(ClientPinResponse, try cbor.DataItem.new(response[1..]), .{});
-            defer if (cpr.keyAgreement) |ka| ka.deinit(a);
+            var reader = std.Io.Reader.fixed(response[1..]);
+            var di = try cbor.DataItem.new(&reader);
+
+            const cpr = try di.decode(ClientPinResponse, .{
+                .allocator = a,
+            });
+            defer cpr.deinit(a);
 
             if (cpr.pinUvAuthToken == null) return error.MissingPar;
 
@@ -942,11 +1002,11 @@ pub const client_pin = struct {
             switch (e.version) {
                 .V1 => {
                     token = try a.alloc(u8, cpr.pinUvAuthToken.?.len);
-                    PinUvAuth.decrypt_v1(e.shared_secret.get(), token, cpr.pinUvAuthToken.?.get());
+                    PinUvAuth.decrypt_v1(e.shared_secret.v1[0..], token, cpr.pinUvAuthToken.?);
                 },
                 .V2 => {
                     token = try a.alloc(u8, cpr.pinUvAuthToken.?.len - 16);
-                    PinUvAuth.decrypt_v2(e.shared_secret.get(), token, cpr.pinUvAuthToken.?.get());
+                    PinUvAuth.decrypt_v2(e.shared_secret.v2[0..], token, cpr.pinUvAuthToken.?);
                 },
             }
             return token;
@@ -975,10 +1035,10 @@ pub const client_pin = struct {
             ),
             .permissions = std.mem.toBytes(permissions)[0],
         };
-        defer request.keyAgreement.?.deinit(a);
+        defer request.deinit(a);
 
         if (rpId) |id| {
-            request.rpId = try .fromSlice(id);
+            request.rpId = try a.dupe(u8, id);
         }
 
         var pin_hash: [Sha256.digest_length]u8 = undefined;
@@ -990,9 +1050,15 @@ pub const client_pin = struct {
         switch (e.version) {
             .V1 => {
                 const iv: [16]u8 = @splat(0);
+
+                const shared_secret = switch (e.shared_secret) {
+                    .v1 => |v| v,
+                    else => return error.MissingSharedSecret,
+                };
+
                 PinUvAuth._encrypt(
                     iv,
-                    e.shared_secret.get()[0..32].*,
+                    shared_secret,
                     _pinHashEnc[0..16],
                     pin_hash_left,
                 );
@@ -1000,22 +1066,28 @@ pub const client_pin = struct {
             },
             .V2 => {
                 try io.randomSecure(_pinHashEnc[0..16]);
+
+                const shared_secret = switch (e.shared_secret) {
+                    .v2 => |v| v,
+                    else => return error.MissingSharedSecret,
+                };
+
                 PinUvAuth._encrypt(
                     _pinHashEnc[0..16].*,
-                    e.shared_secret.get()[32..64].*,
+                    shared_secret[32..64].*,
                     _pinHashEnc[16..32],
                     pin_hash_left,
                 );
                 pinHashEnc = _pinHashEnc[0..32];
             },
         }
-        request.pinHashEnc = try .fromSlice(pinHashEnc);
+        request.pinHashEnc = try a.dupe(u8, pinHashEnc);
 
         var arr = std.Io.Writer.Allocating.init(a);
         defer arr.deinit();
 
         try arr.writer.writeByte(cmd);
-        try cbor.stringify(request, .{}, &arr.writer);
+        try cbor.DataItem.encode(&arr.writer, request, .{});
 
         try t.write(arr.written());
 
@@ -1026,8 +1098,13 @@ pub const client_pin = struct {
                 return err.errorFromInt(response[0]);
             }
 
-            const cpr = try cbor.parse(ClientPinResponse, try cbor.DataItem.new(response[1..]), .{});
-            defer if (cpr.keyAgreement) |ka| ka.deinit(a);
+            var reader = std.Io.Reader.fixed(response[1..]);
+            var di = try cbor.DataItem.new(&reader);
+
+            const cpr = try di.decode(ClientPinResponse, .{
+                .allocator = a,
+            });
+            defer cpr.deinit(a);
 
             if (cpr.pinUvAuthToken == null) return error.MissingPar;
 
@@ -1035,11 +1112,11 @@ pub const client_pin = struct {
             switch (e.version) {
                 .V1 => {
                     token = try a.alloc(u8, cpr.pinUvAuthToken.?.len);
-                    PinUvAuth.decrypt_v1(e.shared_secret.get(), token, cpr.pinUvAuthToken.?.get());
+                    PinUvAuth.decrypt_v1(e.shared_secret.v1[0..], token, cpr.pinUvAuthToken.?);
                 },
                 .V2 => {
                     token = try a.alloc(u8, cpr.pinUvAuthToken.?.len - 16);
-                    PinUvAuth.decrypt_v2(e.shared_secret.get(), token, cpr.pinUvAuthToken.?.get());
+                    PinUvAuth.decrypt_v2(e.shared_secret.v2[0..], token, cpr.pinUvAuthToken.?);
                 },
             }
             return token;
@@ -1066,17 +1143,17 @@ pub const client_pin = struct {
             ),
             .permissions = std.mem.toBytes(permissions)[0],
         };
-        defer request.keyAgreement.?.deinit(a);
+        defer request.deinit(a);
 
         if (rpId) |id| {
-            request.rpId = try .fromSlice(id);
+            request.rpId = try a.dupe(u8, id);
         }
 
         var arr = std.Io.Writer.Allocating.init(a);
         defer arr.deinit();
 
         try arr.writer.writeByte(cmd);
-        try cbor.stringify(request, .{}, &arr.writer);
+        try cbor.DataItem.encode(&arr.writer, request, .{});
 
         try t.write(arr.written());
 
@@ -1087,20 +1164,34 @@ pub const client_pin = struct {
                 return err.errorFromInt(response[0]);
             }
 
-            var cpr = try cbor.parse(ClientPinResponse, try cbor.DataItem.new(response[1..]), .{});
-            defer if (cpr.keyAgreement) |ka| ka.deinit(a);
+            var reader = std.Io.Reader.fixed(response[1..]);
+            var di = try cbor.DataItem.new(&reader);
+            var cpr = try di.decode(ClientPinResponse, .{
+                .allocator = a,
+            });
+            defer cpr.deinit(a);
 
             if (cpr.pinUvAuthToken == null) return error.MissingPar;
 
             var token: []u8 = undefined;
             switch (e.version) {
                 .V1 => {
+                    const shared_secret = switch (e.shared_secret) {
+                        .v1 => |v| v,
+                        else => return error.MissingSharedSecret,
+                    };
+
                     token = try a.alloc(u8, cpr.pinUvAuthToken.?.len);
-                    PinUvAuth.decrypt_v1(e.shared_secret.get(), token, cpr.pinUvAuthToken.?.get());
+                    PinUvAuth.decrypt_v1(shared_secret[0..], token, cpr.pinUvAuthToken.?);
                 },
                 .V2 => {
+                    const shared_secret = switch (e.shared_secret) {
+                        .v2 => |v| v,
+                        else => return error.MissingSharedSecret,
+                    };
+
                     token = try a.alloc(u8, cpr.pinUvAuthToken.?.len - 16);
-                    PinUvAuth.decrypt_v2(e.shared_secret.get(), token, cpr.pinUvAuthToken.?.get());
+                    PinUvAuth.decrypt_v2(shared_secret[0..], token, cpr.pinUvAuthToken.?);
                 },
             }
             return token;
@@ -1122,6 +1213,10 @@ pub const cred_management = struct {
         rp: keylib.common.RelyingParty,
         rpIDHash: [32]u8,
         total: ?u32 = null,
+
+        pub fn deinit(self: *const @This(), allocator: std.mem.Allocator) void {
+            self.rp.deinit(allocator);
+        }
     };
 
     pub const UserData = struct {
@@ -1130,6 +1225,12 @@ pub const cred_management = struct {
         publicKey: cbor.cose.Key,
         credProtect: keylib.ctap.extensions.CredentialCreationPolicy,
         totalCredentials: ?u32 = null,
+
+        pub fn deinit(self: *const @This(), allocator: std.mem.Allocator) void {
+            self.user.deinit(allocator);
+            self.credentialID.deinit(allocator);
+            self.publicKey.deinit(allocator);
+        }
     };
 
     pub const Metadata = struct {
@@ -1155,23 +1256,26 @@ pub const cred_management = struct {
         const request = CredentialManagement{
             .subCommand = .getCredsMetadata,
             .pinUvAuthProtocol = pinUvAuthProtocol,
-            .pinUvAuthParam = param.get(),
+            .pinUvAuthParam = try a.dupe(u8, param.get()),
         };
+        defer request.deinit(a);
 
         var arr = std.Io.Writer.Allocating.init(a);
         defer arr.deinit();
 
         try arr.writer.writeByte(if (is_yubikey) 0x41 else 0x0a);
-        try cbor.stringify(request, .{}, &arr.writer);
+        try cbor.DataItem.encode(&arr.writer, request, .{});
 
         try t.write(arr.written());
 
         if (try t.read(a)) |response| {
             defer a.free(response);
 
-            var r = try cbor.parse(
+            var reader = std.Io.Reader.fixed(response[1..]);
+            var di = try cbor.DataItem.new(&reader);
+
+            var r = try di.decode(
                 CredentialManagementResponse,
-                try cbor.DataItem.new(response[1..]),
                 .{ .allocator = a },
             );
             defer r.deinit(a);
@@ -1201,14 +1305,15 @@ pub const cred_management = struct {
         const request = CredentialManagement{
             .subCommand = .enumerateRPsBegin,
             .pinUvAuthProtocol = protocol,
-            .pinUvAuthParam = param.get(),
+            .pinUvAuthParam = try a.dupe(u8, param.get()),
         };
+        defer request.deinit(a);
 
         var arr = std.Io.Writer.Allocating.init(a);
         defer arr.deinit();
 
         try arr.writer.writeByte(if (is_yubikey) 0x41 else 0x0a);
-        try cbor.stringify(request, .{}, &arr.writer);
+        try cbor.DataItem.encode(&arr.writer, request, .{});
 
         try t.write(arr.written());
 
@@ -1224,7 +1329,9 @@ pub const cred_management = struct {
                 return err.errorFromInt(response[0]);
             }
 
-            var r = try cbor.parse(CredentialManagementResponse, try cbor.DataItem.new(response[1..]), .{ .allocator = a });
+            var reader = std.Io.Reader.fixed(response[1..]);
+            var di = try cbor.DataItem.new(&reader);
+            var r = try di.decode(CredentialManagementResponse, .{ .allocator = a });
             defer r.deinit(a);
 
             if (r.rp == null) return null; // this doesn't reflect the spec but its the behaviour of yubikeys
@@ -1233,8 +1340,8 @@ pub const cred_management = struct {
 
             return .{
                 .rp = .{
-                    .id = r.rp.?.id,
-                    .name = r.rp.?.name,
+                    .id = try a.dupe(u8, r.rp.?.id),
+                    .name = if (r.rp.?.name) |name| try a.dupe(u8, name) else null,
                 },
                 .rpIDHash = r.rpIDHash.?,
                 .total = r.totalRPs.?,
@@ -1257,7 +1364,7 @@ pub const cred_management = struct {
         defer arr.deinit();
 
         try arr.writer.writeByte(if (is_yubikey) 0x41 else 0x0a);
-        try cbor.stringify(request, .{}, &arr.writer);
+        try cbor.DataItem.encode(&arr.writer, request, .{});
 
         try t.write(arr.written());
 
@@ -1273,7 +1380,9 @@ pub const cred_management = struct {
                 return err.errorFromInt(response[0]);
             }
 
-            var r = try cbor.parse(CredentialManagementResponse, try cbor.DataItem.new(response[1..]), .{ .allocator = a });
+            var reader = std.Io.Reader.fixed(response[1..]);
+            var di = try cbor.DataItem.new(&reader);
+            var r = try di.decode(CredentialManagementResponse, .{ .allocator = a });
             defer r.deinit(a);
 
             if (r.rp == null) return null; // this doesn't reflect the spec but its the behaviour of yubikeys
@@ -1281,8 +1390,8 @@ pub const cred_management = struct {
 
             return .{
                 .rp = .{
-                    .id = r.rp.?.id,
-                    .name = r.rp.?.name,
+                    .id = try a.dupe(u8, r.rp.?.id),
+                    .name = if (r.rp.?.name) |name| try a.dupe(u8, name) else null,
                 },
                 .rpIDHash = r.rpIDHash.?,
             };
@@ -1305,20 +1414,21 @@ pub const cred_management = struct {
                 .rpIDHash = rpIDHash,
             },
         };
+        defer request.deinit(a);
 
         // Create Param
 
         var scp = std.Io.Writer.Allocating.init(a);
         defer scp.deinit();
         try scp.writer.writeByte(0x04);
-        try cbor.stringify(request.subCommandParams.?, .{}, &scp.writer);
+        try cbor.DataItem.encode(&scp.writer, request.subCommandParams.?, .{});
         //std.debug.print("{x}\n", .{scp.written()});
         const param = switch (protocol) {
             .V1 => PinUvAuth.authenticate_v1(token, scp.written()),
             .V2 => PinUvAuth.authenticate_v2(token, scp.written()),
         };
         request.pinUvAuthProtocol = protocol;
-        request.pinUvAuthParam = param.get();
+        request.pinUvAuthParam = try a.dupe(u8, param.get());
 
         // Send request
 
@@ -1326,7 +1436,7 @@ pub const cred_management = struct {
         defer arr.deinit();
 
         try arr.writer.writeByte(if (is_yubikey) 0x41 else 0x0a);
-        try cbor.stringify(request, .{}, &arr.writer);
+        try cbor.DataItem.encode(&arr.writer, request, .{});
 
         try t.write(arr.written());
 
@@ -1342,7 +1452,9 @@ pub const cred_management = struct {
                 return err.errorFromInt(response[0]);
             }
 
-            var r = try cbor.parse(CredentialManagementResponse, try cbor.DataItem.new(response[1..]), .{ .allocator = a });
+            var reader = std.Io.Reader.fixed(response[1..]);
+            var di = try cbor.DataItem.new(&reader);
+            var r = try di.decode(CredentialManagementResponse, .{ .allocator = a });
             defer r.deinit(a);
 
             if (r.user == null) return error.MissingPar;
@@ -1352,8 +1464,8 @@ pub const cred_management = struct {
             if (r.credProtect == null) return error.MissingPar;
 
             return .{
-                .user = r.user.?,
-                .credentialID = r.credentialID.?,
+                .user = try r.user.?.copy(a),
+                .credentialID = try r.credentialID.?.copy(a),
                 .publicKey = try r.publicKey.?.copySecure(a),
                 .totalCredentials = r.totalCredentials.?,
                 .credProtect = r.credProtect.?,
@@ -1376,7 +1488,7 @@ pub const cred_management = struct {
         defer arr.deinit();
 
         try arr.writer.writeByte(if (is_yubikey) 0x41 else 0x0a);
-        try cbor.stringify(request, .{}, &arr.writer);
+        try cbor.DataItem.encode(&arr.writer, request, .{});
 
         try t.write(arr.written());
 
@@ -1392,7 +1504,9 @@ pub const cred_management = struct {
                 return err.errorFromInt(response[0]);
             }
 
-            var r = try cbor.parse(CredentialManagementResponse, try cbor.DataItem.new(response[1..]), .{ .allocator = a });
+            var reader = std.Io.Reader.fixed(response[1..]);
+            var di = try cbor.DataItem.new(&reader);
+            var r = try di.decode(CredentialManagementResponse, .{ .allocator = a });
             defer r.deinit(a);
 
             if (r.user == null) return error.MissingPar;
@@ -1423,25 +1537,26 @@ pub const cred_management = struct {
             .subCommand = .deleteCredential,
             .subCommandParams = .{
                 .credentialID = .{
-                    .id = (try keylib.common.dt.ABS128B.fromSlice(credentialId)).?,
+                    .id = try a.dupe(u8, credentialId),
                     .type = .@"public-key",
                 },
             },
         };
+        defer request.deinit(a);
 
         // Create Param
 
         var scp = std.Io.Writer.Allocating.init(a);
         defer scp.deinit();
         try scp.writer.writeByte(0x06);
-        try cbor.stringify(request.subCommandParams.?, .{}, &scp.writer);
+        try cbor.DataItem.encode(&scp.writer, request.subCommandParams.?, .{});
         //std.debug.print("{x}\n", .{scp.written()});
         const param = switch (protocol) {
             .V1 => PinUvAuth.authenticate_v1(token, scp.written()),
             .V2 => PinUvAuth.authenticate_v2(token, scp.written()),
         };
         request.pinUvAuthProtocol = protocol;
-        request.pinUvAuthParam = param.get();
+        request.pinUvAuthParam = try a.dupe(u8, param.get());
 
         // Send request
 
@@ -1449,7 +1564,7 @@ pub const cred_management = struct {
         defer arr.deinit();
 
         try arr.writer.writeByte(if (is_yubikey) 0x41 else 0x0a);
-        try cbor.stringify(request, .{}, &arr.writer);
+        try cbor.DataItem.encode(&arr.writer, request, .{});
 
         try t.write(arr.written());
 

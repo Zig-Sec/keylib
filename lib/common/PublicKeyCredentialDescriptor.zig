@@ -28,6 +28,13 @@ pub fn new(
         .transports = if (transports) |trans| try allocator.dupe(AuthenticatorTransports, trans) else null,
     };
 }
+pub fn copy(self: *const @This(), allocator: std.mem.Allocator) !@This() {
+    return .{
+        .id = try allocator.dupe(u8, self.id),
+        .type = self.type,
+        .transports = if (self.transports) |trans| try allocator.dupe(AuthenticatorTransports, trans) else null,
+    };
+}
 
 pub fn deinit(self: *const @This(), allocator: std.mem.Allocator) void {
     allocator.free(self.id);

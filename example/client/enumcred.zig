@@ -141,7 +141,7 @@ pub fn main(init: std.process.Init) !void {
         yubikey,
         allocator,
     );
-    defer if (user) |u| u.publicKey.deinit(allocator);
+    defer if (user) |u| u.deinit(allocator);
 
     if (user == null) {
         return;
@@ -150,8 +150,8 @@ pub fn main(init: std.process.Init) !void {
     //try std.json.Stringify.value(user.?, .{}, stdout);
 
     try stdout.print("Credential (1)\n", .{});
-    try stdout.print("  userId: {x}\n", .{user.?.user.id.get()});
-    try stdout.print("  credId: {x}\n", .{user.?.credentialID.id.get()});
+    try stdout.print("  userId: {x}\n", .{user.?.user.id});
+    try stdout.print("  credId: {x}\n", .{user.?.credentialID.id});
     switch (user.?.publicKey.kty) {
         .Ec2 => {
             // sec1 (https://www.secg.org/sec1-v2.pdf) 2.3.3
@@ -174,11 +174,11 @@ pub fn main(init: std.process.Init) !void {
                 yubikey,
                 allocator,
             )) |next_user| {
-                defer next_user.publicKey.deinit(allocator);
+                defer next_user.deinit(allocator);
 
                 try stdout.print("Credential ({d})\n", .{i + 1});
-                try stdout.print("  userId: {x}\n", .{next_user.user.id.get()});
-                try stdout.print("  credId: {x}\n", .{next_user.credentialID.id.get()});
+                try stdout.print("  userId: {x}\n", .{next_user.user.id});
+                try stdout.print("  credId: {x}\n", .{next_user.credentialID.id});
                 switch (next_user.publicKey.kty) {
                     .Ec2 => {
                         // sec1 (https://www.secg.org/sec1-v2.pdf) 2.3.3

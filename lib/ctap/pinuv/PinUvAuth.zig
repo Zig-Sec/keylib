@@ -57,11 +57,25 @@ verify: *const fn (key: []const u8, message: []const u8, signature: []const u8) 
 pub const KdfValue = union(enum) {
     v1: [32]u8,
     v2: [64]u8,
+
+    pub fn get(self: @This()) []const u8 {
+        return switch (self) {
+            .v1 => |val| val[0..],
+            .v2 => |val| val[0..],
+        };
+    }
 };
 
 pub const AuthenticateValue = union(enum) {
     v1: [16]u8,
     v2: [32]u8,
+
+    pub fn get(self: @This()) []const u8 {
+        return switch (self) {
+            .v1 => |val| val[0..],
+            .v2 => |val| val[0..],
+        };
+    }
 };
 
 pub fn deinit(self: *const @This(), allocator: std.mem.Allocator) void {
@@ -231,7 +245,10 @@ pub fn clearUserVerifiedFlag(self: *@This()) void {
     self.user_verified = false;
 }
 
-pub fn stopUsingPinUvAuthToken(self: *@This()) void {
+pub fn stopUsingPinUvAuthToken(self: *@This(), allocator: std.mem.Allocator) void {
+    if (self.rp_id) |rp| {
+        allocator.free(rp);
+    }
     self.rp_id = null;
     self.permissions = 0;
     self.in_use = false;

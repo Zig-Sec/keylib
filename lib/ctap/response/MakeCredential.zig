@@ -71,18 +71,20 @@ pub fn toAttestationObject(
         authData: []const u8,
     };
 
+    // Encode authData which is not CBOR
+    var ad = std.Io.Writer.Allocating.init(allocator);
+    defer ad.deinit();
+    try self.authData.encode(&ad.writer);
+
     var out = std.Io.Writer.Allocating.init(allocator);
     errdefer out.deinit();
-
-    // Encode authData which is not CBOR
-    const ad = try self.authData.encode();
 
     try cbor.DataItem.encode(
         &out.writer,
         AO{
             .fmt = self.fmt,
             .attStmt = self.attStmt,
-            .authData = ad.get(),
+            .authData = ad.written(),
         },
         .{},
     );
@@ -167,11 +169,14 @@ pub fn cborDecode(
                 var buffer: [1024]u8 = @splat(0);
                 const slen = try value.getLength();
                 if (slen > buffer[0..].len) return error.BufferTooSmall;
-                try value.getStringSliceStrict(buffer[0..slen]);
+                _ = try value.getStringSliceStrict(buffer[0..slen]);
 
                 var reader = std.Io.Reader.fixed(buffer[0..slen]);
-                var ad_di = try cbor.DataItem.new(&reader);
-                authData = try ad_di.decode(AuthenticatorData, options);
+                authData = try AuthenticatorData.decode(&reader, a);
+
+                //var reader = std.Io.Reader.fixed(buffer[0..slen]);
+                //var ad_di = try cbor.DataItem.new(&reader);
+                //authData = try ad_di.decode(AuthenticatorData, options);
             },
             // attStmt
             3 => {

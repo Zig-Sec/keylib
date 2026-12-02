@@ -60,7 +60,9 @@ pub fn main(init: std.process.Init) !void {
         return;
     };
 
-    const di = cbor.DataItem.new(attestation_object) catch |e| {
+    var reader = std.Io.Reader.fixed(attestation_object);
+
+    const di = cbor.DataItem.new(&reader) catch |e| {
         try stderr.print("malformed CBOR data item '{x}' ({any})", .{
             attestation_object,
             e,
@@ -68,9 +70,8 @@ pub fn main(init: std.process.Init) !void {
         try stderr.flush();
         return;
     };
-    const decoded_attestation_object = cbor.parse(
+    const decoded_attestation_object = di.decode(
         client.MakeCredentialResponse,
-        di,
         .{ .allocator = allocator },
     ) catch |e| {
         try stderr.print("unable to parse attestationObject ({any})", .{e});

@@ -120,13 +120,14 @@ pub fn main(init: std.process.Init) !void {
         yubikey,
         allocator,
     );
+    defer if (rp) |rp_| rp_.deinit(allocator);
 
     if (rp == null) {
         return;
     }
 
     try stdout.print("{s}, {x}\n", .{
-        rp.?.rp.id.get(),
+        rp.?.rp.id,
         &rp.?.rpIDHash,
     });
     try stdout.flush();
@@ -140,10 +141,11 @@ pub fn main(init: std.process.Init) !void {
                 allocator,
             )) |next_rp| {
                 try stdout.print("{s}, {x}\n", .{
-                    next_rp.rp.id.get(),
+                    next_rp.rp.id,
                     &next_rp.rpIDHash,
                 });
                 try stdout.flush();
+                next_rp.deinit(allocator);
             }
         }
     }
