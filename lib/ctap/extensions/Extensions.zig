@@ -1,7 +1,6 @@
 const std = @import("std");
 const fido = @import("../../main.zig");
 const cbor = @import("zbor");
-const dt = fido.common.dt;
 
 /// This registration extension allows relying parties to specify a credential
 /// protection policy when creating a credential.

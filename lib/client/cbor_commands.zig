@@ -898,7 +898,7 @@ pub const client_pin = struct {
             .V1 => PinUvAuth.authenticate_v1(e.shared_secret.v1[0..], @"newPinEnc || pinHashEnc".items),
             .V2 => PinUvAuth.authenticate_v2(e.shared_secret.v2[0..], @"newPinEnc || pinHashEnc".items),
         };
-        request.pinUvAuthParam = try a.dupe(u8, param.get());
+        request.pinUvAuthParam = try param.get(a);
 
         // Serialize request
         var arr = std.Io.Writer.Allocating.init(a);
@@ -1256,7 +1256,7 @@ pub const cred_management = struct {
         const request = CredentialManagement{
             .subCommand = .getCredsMetadata,
             .pinUvAuthProtocol = pinUvAuthProtocol,
-            .pinUvAuthParam = try a.dupe(u8, param.get()),
+            .pinUvAuthParam = try param.get(a),
         };
         defer request.deinit(a);
 
@@ -1305,7 +1305,7 @@ pub const cred_management = struct {
         const request = CredentialManagement{
             .subCommand = .enumerateRPsBegin,
             .pinUvAuthProtocol = protocol,
-            .pinUvAuthParam = try a.dupe(u8, param.get()),
+            .pinUvAuthParam = try param.get(a),
         };
         defer request.deinit(a);
 
@@ -1428,7 +1428,7 @@ pub const cred_management = struct {
             .V2 => PinUvAuth.authenticate_v2(token, scp.written()),
         };
         request.pinUvAuthProtocol = protocol;
-        request.pinUvAuthParam = try a.dupe(u8, param.get());
+        request.pinUvAuthParam = try param.get(a);
 
         // Send request
 
@@ -1556,7 +1556,7 @@ pub const cred_management = struct {
             .V2 => PinUvAuth.authenticate_v2(token, scp.written()),
         };
         request.pinUvAuthProtocol = protocol;
-        request.pinUvAuthParam = try a.dupe(u8, param.get());
+        request.pinUvAuthParam = try param.get(a);
 
         // Send request
 

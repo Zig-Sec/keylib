@@ -14,11 +14,13 @@ pub fn authenticatorClientPin(
         threadlocal var powerCycleState: bool = false;
     };
 
-    const client_pin_param = cbor.parse(
+    var reader = std.Io.Reader.fixed(request);
+    var di = cbor.DataItem.new(&reader) catch {
+        return .ctap2_err_invalid_cbor;
+    };
+
+    const client_pin_param = di.decode(
         fido.ctap.request.ClientPin,
-        cbor.DataItem.new(request) catch {
-            return .ctap2_err_invalid_cbor;
-        },
         .{
             .allocator = auth.allocator,
         },
@@ -33,9 +35,7 @@ pub fn authenticatorClientPin(
 
     var client_pin_response: ?fido.ctap.response.ClientPin = null;
     defer if (client_pin_response) |cpr| {
-        if (cpr.keyAgreement) |ka| {
-            ka.deinit(auth.allocator);
-        }
+        cpr.deinit(auth.allocator);
     };
 
     std.log.info("authenticatorClientPin[{any}]", .{client_pin_param.subCommand});
@@ -124,10 +124,15 @@ pub fn authenticatorClientPin(
                 return fido.ctap.StatusCodes.ctap1_err_invalid_parameter;
             };
 
+            const shared_secret_slice = shared_secret.get(auth.allocator) catch {
+                return .ctap1_err_other; // TODO handle this properly
+            };
+            defer auth.allocator.free(shared_secret_slice);
+
             // 5. The authenticator calls
             // verify(shared secret, newPinEnc || pinHashEnc, pinUvAuthParam)
-            const newPinEnc = client_pin_param.newPinEnc.?.get();
-            const pinHashEnc = client_pin_param.pinHashEnc.?.get();
+            const newPinEnc = client_pin_param.newPinEnc.?;
+            const pinHashEnc = client_pin_param.pinHashEnc.?;
 
             var buffer: [256]u8 = @splat(0);
             const len = newPinEnc.len + pinHashEnc.len;
@@ -135,9 +140,9 @@ pub fn authenticatorClientPin(
             @memcpy(buffer[newPinEnc.len..len], pinHashEnc);
 
             if (!auth.token.verify(
-                shared_secret.get(),
+                shared_secret_slice,
                 buffer[0..len],
-                client_pin_param.pinUvAuthParam.?.get(),
+                client_pin_param.pinUvAuthParam.?,
             )) {
                 return fido.ctap.StatusCodes.ctap2_err_pin_auth_invalid;
             }
@@ -155,7 +160,7 @@ pub fn authenticatorClientPin(
             // internal stored LEFT(SHA-256(curPin), 16).
             var pinHash: [16]u8 = @splat(0); // LEFT(SHA-256(newPin), 16)
             auth.token.decrypt(
-                shared_secret.get(),
+                shared_secret_slice,
                 &pinHash,
                 pinHashEnc,
             );
@@ -203,7 +208,7 @@ pub fn authenticatorClientPin(
             // make sure that it is actually null terminated.
             var paddedNewPin: [64]u8 = @splat('a');
             auth.token.decrypt(
-                shared_secret.get(),
+                shared_secret_slice,
                 &paddedNewPin,
                 newPinEnc,
             );
@@ -331,7 +336,7 @@ pub fn authenticatorClientPin(
             // If the rpId parameter is present, associate the permissions RP ID
             // with the pinUvAuthToken.
             if (client_pin_param.rpId) |rpId| {
-                auth.token.setRpId(rpId.get()) catch {
+                auth.token.setRpId(rpId) catch {
                     // rpId is unexpectedly long
                     return fido.ctap.StatusCodes.ctap1_err_other;
                 };
@@ -344,19 +349,28 @@ pub fn authenticatorClientPin(
                 return fido.ctap.StatusCodes.ctap1_err_invalid_parameter;
             };
 
+            const shared_secret_slice = shared_secret.get(auth.allocator) catch {
+                return .ctap1_err_other; // TODO handle this properly
+            };
+            defer auth.allocator.free(shared_secret_slice);
+
             // The authenticator returns the encrypted pinUvAuthToken for the
             // specified pinUvAuthProtocol, i.e. encrypt(shared secret, pinUvAuthToken).
             var enc_shared_secret: [48]u8 = undefined;
             auth.token.encrypt(
                 &auth.token,
-                shared_secret.get(),
+                shared_secret_slice,
                 enc_shared_secret[0..],
                 auth.token.pin_token[0..],
             );
 
             // Response
+            const ess = auth.allocator.dupe(u8, &enc_shared_secret) catch {
+                std.log.err("failed allocating memory for enc_shared_secret", .{});
+                return .ctap1_err_other;
+            };
             client_pin_response = .{
-                .pinUvAuthToken = (dt.ABS48B.fromSlice(&enc_shared_secret) catch unreachable).?,
+                .pinUvAuthToken = ess,
             };
         },
         .getPinUvAuthTokenUsingPinWithPermissions => {
@@ -415,6 +429,11 @@ pub fn authenticatorClientPin(
                 return fido.ctap.StatusCodes.ctap1_err_invalid_parameter;
             };
 
+            const shared_secret_slice = shared_secret.get(auth.allocator) catch {
+                return .ctap1_err_other; // TODO handle this properly
+            };
+            defer auth.allocator.free(shared_secret_slice);
+
             // 7. might be handeled by the uv callback
 
             // 8. Authenticator decrements the pinRetries counter by 1.
@@ -429,9 +448,9 @@ pub fn authenticatorClientPin(
             // against its internally stored CurrentStoredPIN.
             var pinHash: [16]u8 = @splat(0); // LEFT(SHA-256(newPin), 16)
             auth.token.decrypt(
-                shared_secret.get(),
+                shared_secret_slice,
                 &pinHash,
-                client_pin_param.pinHashEnc.?.get(),
+                client_pin_param.pinHashEnc.?,
             );
 
             const authenticated = auth.callbacks.uv.?(
@@ -496,7 +515,7 @@ pub fn authenticatorClientPin(
             // 16. If the rpId parameter is present, associate the permissions RP ID
             // with the pinUvAuthToken.
             if (client_pin_param.rpId) |rpId| {
-                auth.token.setRpId(rpId.get()) catch {
+                auth.token.setRpId(rpId) catch {
                     // rpId is unexpectedly long
                     return fido.ctap.StatusCodes.ctap1_err_other;
                 };
@@ -507,14 +526,18 @@ pub fn authenticatorClientPin(
             var enc_shared_secret: [48]u8 = undefined;
             auth.token.encrypt(
                 &auth.token,
-                shared_secret.get(),
+                shared_secret_slice,
                 enc_shared_secret[0..],
                 auth.token.pin_token[0..],
             );
 
             // Response
+            const ess = auth.allocator.dupe(u8, &enc_shared_secret) catch {
+                std.log.err("failed allocating memory for enc_shared_secret", .{});
+                return .ctap1_err_other;
+            };
             client_pin_response = .{
-                .pinUvAuthToken = (dt.ABS48B.fromSlice(&enc_shared_secret) catch unreachable).?,
+                .pinUvAuthToken = ess,
             };
         },
         else => {
@@ -525,7 +548,7 @@ pub fn authenticatorClientPin(
 
     // Serialize response and return
     if (client_pin_response) |resp| {
-        cbor.stringify(resp, .{}, out) catch {
+        cbor.DataItem.encode(out, resp, .{}) catch {
             return fido.ctap.StatusCodes.ctap1_err_other;
         };
     }

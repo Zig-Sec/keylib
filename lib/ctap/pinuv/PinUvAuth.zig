@@ -41,6 +41,7 @@ authenticator_key_agreement_key: ?fido.ctap.crypto.dh.EcdhP256.KeyPair = null,
 pin_token: [32]u8 = undefined,
 
 io: std.Io,
+allocator: std.mem.Allocator,
 
 version: fido.ctap.pinuv.common.PinProtocol,
 // ++++++++++++++++++++++++++++++++++++++++
@@ -58,10 +59,10 @@ pub const KdfValue = union(enum) {
     v1: [32]u8,
     v2: [64]u8,
 
-    pub fn get(self: @This()) []const u8 {
-        return switch (self) {
-            .v1 => |val| val[0..],
-            .v2 => |val| val[0..],
+    pub fn get(self: *const @This(), allocator: std.mem.Allocator) ![]const u8 {
+        return switch (self.*) {
+            .v1 => |val| try allocator.dupe(u8, val[0..]),
+            .v2 => |val| try allocator.dupe(u8, val[0..]),
         };
     }
 };
@@ -70,10 +71,10 @@ pub const AuthenticateValue = union(enum) {
     v1: [16]u8,
     v2: [32]u8,
 
-    pub fn get(self: @This()) []const u8 {
-        return switch (self) {
-            .v1 => |val| val[0..],
-            .v2 => |val| val[0..],
+    pub fn get(self: *const @This(), allocator: std.mem.Allocator) ![]const u8 {
+        return switch (self.*) {
+            .v1 => |val| try allocator.dupe(u8, val[0..]),
+            .v2 => |val| try allocator.dupe(u8, val[0..]),
         };
     }
 };
@@ -85,19 +86,20 @@ pub fn deinit(self: *const @This(), allocator: std.mem.Allocator) void {
 
 /// Associate the given relying party id with the pinUvAuthToken
 /// as permission RP ID
-pub fn setRpId(self: *@This(), id: []const u8, allocator: std.mem.Allocator) !void {
+pub fn setRpId(self: *@This(), id: []const u8) !void {
     if (self.rp_id) |id_| {
-        allocator.free(id_);
+        self.allocator.free(id_);
         self.rp_id = null;
     }
-    self.rp_id = try allocator.dupe(id);
+    self.rp_id = try self.allocator.dupe(u8, id);
 }
 
 /// Create a new pinUvAuth token version 1 object
-pub fn v1(io: std.Io) @This() {
+pub fn v1(io: std.Io, allocator: std.mem.Allocator) @This() {
     return @This(){
         .version = .V1,
         .io = io,
+        .allocator = allocator,
         .kdf = kdf_v1,
         .encrypt = encrypt_v1,
         .decrypt = decrypt_v1,
@@ -107,10 +109,11 @@ pub fn v1(io: std.Io) @This() {
 }
 
 /// Create a new pinUvAuth token version 2 object
-pub fn v2(io: std.Io) @This() {
+pub fn v2(io: std.Io, allocator: std.mem.Allocator) @This() {
     return @This(){
         .version = .V2,
         .io = io,
+        .allocator = allocator,
         .kdf = kdf_v2,
         .encrypt = encrypt_v2,
         .decrypt = decrypt_v2,
@@ -213,7 +216,11 @@ pub fn beginUsingPinUvAuthToken(self: *@This(), user_is_present: bool, start: st
 }
 
 /// Observes the pinUvAuthToken usage timer and takes appropriate action.
-pub fn pinUvAuthTokenUsageTimerObserver(self: *@This(), ts: std.Io.Timestamp) void {
+pub fn pinUvAuthTokenUsageTimerObserver(
+    self: *@This(),
+    ts: std.Io.Timestamp,
+    allocator: std.mem.Allocator,
+) void {
     if (self.usage_timer == null) return;
     const delta = self.usage_timer.?.durationTo(ts);
     const dms = delta.toMilliseconds();
@@ -226,7 +233,7 @@ pub fn pinUvAuthTokenUsageTimerObserver(self: *@This(), ts: std.Io.Timestamp) vo
     // If the initial usage time limit is reached without the platform using the pinUvAuthToken
     // in an authenticator operation then call stopUsingPinUvAuthToken(), and terminate these steps.
     if ((dms > self.initial_usage_time_limit and !self.used) or dms > self.max_usage_time_period) {
-        self.stopUsingPinUvAuthToken();
+        self.stopUsingPinUvAuthToken(allocator);
         return;
     }
 }
@@ -329,7 +336,10 @@ pub fn verify_token(
     message: []const u8,
     signature: []const u8,
 ) bool {
-    if (!self.in_use) return false;
+    if (!self.in_use) {
+        std.log.err("verify_token: not in use", .{});
+        return false;
+    }
     return self.verify(&self.pin_token, message, signature);
 }
 
@@ -406,7 +416,14 @@ pub fn verify_v1(
     signature: []const u8,
 ) bool {
     const signature2 = authenticate_v1(key[0..32], message);
-    return std.mem.eql(u8, signature2.v1[0..], signature[0..]);
+    const r = std.mem.eql(u8, signature2.v1[0..], signature[0..]);
+
+    if (!r) {
+        //std.log.err("verify_v1: failed", .{});
+        std.log.debug("expected: '{x}' got: '{x}'", .{ signature2.v1[0..], signature[0..] });
+    }
+
+    return r;
 }
 
 // ++++++++++++++++++++++++++++++++++++
@@ -519,7 +536,14 @@ pub fn verify_v2(
     signature: []const u8,
 ) bool {
     const signature2 = authenticate_v2(key[0..32], message);
-    return std.mem.eql(u8, signature2.v2[0..], signature[0..]);
+    const r = std.mem.eql(u8, signature2.v2[0..], signature[0..]);
+
+    if (!r) {
+        //std.log.err("verify_v2: failed", .{});
+        std.log.debug("expected: '{x}' got: '{x}'", .{ signature2.v2[0..], signature[0..] });
+    }
+
+    return r;
 }
 
 test "aes cbc encryption 1" {

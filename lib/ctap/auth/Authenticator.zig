@@ -15,6 +15,7 @@ const Settings = fido.ctap.authenticator.Settings;
 const PinUvAuth = fido.ctap.pinuv.PinUvAuth;
 const AttestationType = fido.common.AttestationType;
 const PublicKeyCredentialParameters = fido.common.PublicKeyCredentialParameters;
+const PublicKeyCredentialDescriptor = fido.common.PublicKeyCredentialDescriptor;
 
 const Response = fido.ctap.authenticator.Response;
 const StatusCodes = fido.ctap.StatusCodes;
@@ -78,9 +79,17 @@ pub const Auth = struct {
         total: usize,
         up: bool,
         uv: bool,
-        allowList: ?dt.ABSPublicKeyCredentialDescriptor = null,
-        rpId: dt.ABS128T,
+        allowList: ?[]const PublicKeyCredentialDescriptor = null,
+        rpId: []const u8,
         cdh: ClientDataHash,
+
+        pub fn deinit(self: *const @This(), allocator: std.mem.Allocator) void {
+            allocator.free(self.rpId);
+            if (self.allowList) |al| {
+                for (al) |elem| elem.deinit(allocator);
+                allocator.free(al);
+            }
+        }
     } = null,
 
     /// Define if credentials created during makeCredential may be backed up (BE = 1).
@@ -167,20 +176,23 @@ pub const Auth = struct {
         var response = &res.writer;
         response.writeByte(0x00) catch {
             std.log.err("Auth.handle: unable to initialize response", .{});
-            out[0] = @intFromEnum(StatusCodes.ctap1_err_other);
+            out[0] = @backingInt(StatusCodes.ctap1_err_other);
             return out[0..1];
         };
 
         // Decode the command of the given message
         if (request.len < 1) {
-            out[0] = @intFromEnum(StatusCodes.ctap1_err_invalid_length);
+            out[0] = @backingInt(StatusCodes.ctap1_err_invalid_length);
             return out[0..1];
         }
         const cmd = request[0];
 
         // Updates (and possibly invalidates) an existing pinUvAuth token. This has to
         // be done before handling any request.
-        self.token.pinUvAuthTokenUsageTimerObserver(std.Io.Timestamp.now(self.io, .real));
+        self.token.pinUvAuthTokenUsageTimerObserver(
+            std.Io.Timestamp.now(self.io, .real),
+            self.allocator,
+        );
 
         if (request.len > 1) {
             std.log.debug("request({d}): {x}", .{ cmd, request[1..] });
@@ -196,7 +208,7 @@ pub const Auth = struct {
                     response,
                 );
 
-                out[0] = @intFromEnum(status);
+                out[0] = @backingInt(status);
                 if (status != .ctap1_err_success) {
                     return out[0..1];
                 }
@@ -205,7 +217,7 @@ pub const Auth = struct {
             }
         } else {
             std.log.err("invalid command: {d}", .{cmd});
-            out[0] = @intFromEnum(StatusCodes.ctap2_err_not_allowed);
+            out[0] = @backingInt(StatusCodes.ctap2_err_not_allowed);
             return out[0..1];
         }
 
@@ -266,5 +278,13 @@ pub const Auth = struct {
 
     pub fn noMcGaPermissionsWithClientPin(self: *@This()) bool {
         return self.settings.options.noMcGaPermissionsWithClientPin;
+    }
+
+    pub fn deinit(self: *const @This()) void {
+        self.token.deinit(self.allocator);
+
+        if (self.getAssertion) |ga| {
+            ga.deinit(self.allocator);
+        }
     }
 };

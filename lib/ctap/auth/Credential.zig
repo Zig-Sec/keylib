@@ -1,10 +1,9 @@
 const std = @import("std");
 const fido = @import("../../main.zig");
 const cbor = @import("zbor");
-const dt = fido.common.dt;
 
 /// Credential ID
-id: dt.ABS128B,
+id: []const u8,
 
 /// User information
 user: fido.common.User,
@@ -55,6 +54,12 @@ pub fn desc(_: void, lhs: @This(), rhs: @This()) bool {
 }
 
 pub fn deinit(self: *@This(), allocator: std.mem.Allocator) void {
+    allocator.free(self.id);
+
+    self.user.deinit(allocator);
+
+    self.rp.deinit(allocator);
+
     self.key.deinit(allocator);
 
     if (self.cred_random_with_uv) |*v| {

@@ -45,9 +45,22 @@ pub const HmacSecretGet = struct {
             return null;
         };
 
+        var ssbuffer: [64]u8 = undefined;
+        var ssbuffer_len: usize = 0;
+        switch (shared_secret) {
+            .v1 => |v| {
+                @memcpy(ssbuffer[0..32], v[0..]);
+                ssbuffer_len = 32;
+            },
+            .v2 => |v| {
+                @memcpy(ssbuffer[0..64], v[0..]);
+                ssbuffer_len = 64;
+            },
+        }
+
         // Verify saltEnc with the siganture saltAuth
         if (!auth.token.verify( // salt1 || salt2
-            shared_secret.get(),
+            ssbuffer[0..ssbuffer_len],
             self.saltEnc,
             self.saltAuth,
         )) {
@@ -78,7 +91,7 @@ pub const HmacSecretGet = struct {
             // Decrypt saltEnc to obtain
             var @"salt1 || salt2": [64]u8 = @splat(0);
             auth.token.decrypt(
-                shared_secret.get(),
+                ssbuffer[0..ssbuffer_len],
                 &@"salt1 || salt2",
                 self.saltEnc,
             );
@@ -99,7 +112,7 @@ pub const HmacSecretGet = struct {
             var out: [80]u8 = undefined;
             auth.token.encrypt(
                 &auth.token,
-                shared_secret.get(),
+                ssbuffer[0..ssbuffer_len],
                 &out,
                 &in,
             );
@@ -109,7 +122,7 @@ pub const HmacSecretGet = struct {
             // Decrypt saltEnc to obtain
             var salt1: [32]u8 = undefined;
             auth.token.decrypt(
-                shared_secret.get(),
+                ssbuffer[0..ssbuffer_len],
                 &salt1,
                 self.saltEnc,
             );
@@ -120,7 +133,7 @@ pub const HmacSecretGet = struct {
             var out: [48]u8 = undefined;
             auth.token.encrypt(
                 &auth.token,
-                shared_secret.get(),
+                ssbuffer[0..ssbuffer_len],
                 &out,
                 &output1,
             );

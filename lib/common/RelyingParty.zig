@@ -27,6 +27,13 @@ pub fn new(
     };
 }
 
+pub fn copy(self: *const @This(), allocator: std.mem.Allocator) !@This() {
+    return .{
+        .id = try allocator.dupe(u8, self.id),
+        .name = if (self.name) |v| try allocator.dupe(u8, v) else null,
+    };
+}
+
 pub fn deinit(
     self: *const @This(),
     allocator: std.mem.Allocator,

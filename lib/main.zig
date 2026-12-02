@@ -201,6 +201,7 @@ pub const ctap = struct {
         /// Obtaining a shared secret between client and authenticator
         pub const HmacSecret = @import("ctap/extensions/HmacSecret.zig").HmacSecret;
         pub const HmacSecretGet = @import("ctap/extensions/HmacSecret.zig").HmacSecretGet;
+        pub const Secret = @import("ctap/extensions/HmacSecret.zig").Secret;
     };
 
     test "ctap tests" {

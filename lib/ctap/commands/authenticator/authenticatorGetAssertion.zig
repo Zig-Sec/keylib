@@ -9,26 +9,52 @@ pub fn authenticatorGetAssertion(
     request: []const u8,
     out: *std.Io.Writer,
 ) fido.ctap.StatusCodes {
-    const di = cbor.DataItem.new(request) catch {
-        return .ctap2_err_invalid_cbor;
+    var status: fido.ctap.StatusCodes = .ctap1_err_success;
+
+    authenticatorGetAssertion_(
+        auth,
+        request,
+        out,
+        &status,
+    ) catch |e| {
+        if (status == .ctap1_err_success) {
+            status = .ctap1_err_other;
+        }
+
+        std.log.err("authenticatorGetAssertion request failed with error: {any}", .{e});
     };
-    const gap = cbor.parse(
+
+    return status;
+}
+
+pub fn authenticatorGetAssertion_(
+    auth: *fido.ctap.authenticator.Auth,
+    request: []const u8,
+    out: *std.Io.Writer,
+    status: *fido.ctap.StatusCodes,
+) !void {
+    var reader = std.Io.Reader.fixed(request);
+    const di = cbor.DataItem.new(&reader) catch |e| {
+        status.* = .ctap2_err_invalid_cbor;
+        return e;
+    };
+    const gap = di.decode(
         fido.ctap.request.GetAssertion,
-        di,
         .{
             .allocator = auth.allocator,
         },
-    ) catch {
+    ) catch |e| {
         std.log.err("unable to map request to `GetAssertion` data type", .{});
-        return .ctap2_err_invalid_cbor;
+        status.* = .ctap2_err_invalid_cbor;
+        return e;
     };
     defer gap.deinit(auth.allocator);
 
     // ++++++++++++++++++++++++++++++++++++++++++++++++
     // 1. and 2. Verify pinUvAuthParam
     // ++++++++++++++++++++++++++++++++++++++++++++++++
-    const status = helper.verifyPinUvAuthParam(auth, gap);
-    if (status != .ctap1_err_success) return status;
+    status.* = helper.verifyPinUvAuthParam(auth, gap);
+    if (status.* != .ctap1_err_success) return error.PinUvAuthVerification;
 
     // ++++++++++++++++++++++++++++++++++++++++++++++++
     // 3. we'll create the response struct later on!
@@ -44,12 +70,14 @@ pub fn authenticatorGetAssertion(
     var uv = gap.requestsUv();
     uv = if (gap.pinUvAuthParam != null) false else uv; // pin overwrites uv
     if (uv and !uv_supported) {
-        return fido.ctap.StatusCodes.ctap2_err_invalid_option;
+        status.* = fido.ctap.StatusCodes.ctap2_err_invalid_option;
+        return error.InvalidOption;
     }
 
     const rk = gap.requestsRk();
     if (rk) {
-        return fido.ctap.StatusCodes.ctap2_err_unsupported_option;
+        status.* = fido.ctap.StatusCodes.ctap2_err_unsupported_option;
+        return error.UnsupportedOption;
     }
 
     const up = gap.requestsUp();
@@ -57,8 +85,10 @@ pub fn authenticatorGetAssertion(
     // ++++++++++++++++++++++++++++++++++++++++++++++++
     // 5. Validate alwaysUv
     // ++++++++++++++++++++++++++++++++++++++++++++++++
-    const alwaysUv = auth.alwaysUv() catch {
-        return fido.ctap.StatusCodes.ctap1_err_other;
+    const alwaysUv = auth.alwaysUv() catch |e| {
+        std.log.err("failed to obtain alwaysUv setting ({any})", .{e});
+        status.* = fido.ctap.StatusCodes.ctap1_err_other;
+        return e;
     };
     const noMcGaPermissionsWithClientPin = auth.noMcGaPermissionsWithClientPin();
 
@@ -71,10 +101,12 @@ pub fn authenticatorGetAssertion(
             // but not configured yet.
             if (auth.clientPinSupported()) |_| {
                 if (!noMcGaPermissionsWithClientPin) {
-                    return fido.ctap.StatusCodes.ctap2_err_pin_required;
+                    status.* = fido.ctap.StatusCodes.ctap2_err_pin_required;
+                    return error.PinRequired;
                 }
             } else {
-                return fido.ctap.StatusCodes.ctap2_err_operation_denied;
+                status.* = fido.ctap.StatusCodes.ctap2_err_operation_denied;
+                return error.OperationDenied;
             }
         }
 
@@ -94,11 +126,13 @@ pub fn authenticatorGetAssertion(
         }
 
         if (auth.clientPinSupported() != null and !noMcGaPermissionsWithClientPin) {
-            return fido.ctap.StatusCodes.ctap2_err_pin_required;
+            status.* = fido.ctap.StatusCodes.ctap2_err_pin_required;
+            return error.PinRequired;
         }
 
         // Else: clientPin is not supported
-        return fido.ctap.StatusCodes.ctap2_err_operation_denied;
+        status.* = fido.ctap.StatusCodes.ctap2_err_operation_denied;
+        return error.OperationDenied;
     }
 
     // ++++++++++++++++++++++++++++++++++++++++++++++++
@@ -109,7 +143,8 @@ pub fn authenticatorGetAssertion(
     if (gap.enterpriseAttestation) |ea| {
         std.log.err("getAssertion: enterprise attestation not supported", .{});
         _ = ea;
-        return fido.ctap.StatusCodes.ctap1_err_invalid_parameter;
+        status.* = fido.ctap.StatusCodes.ctap1_err_invalid_parameter;
+        return error.InvalidParameter;
     }
 
     // ++++++++++++++++++++++++++++++++++++++++++++++++
@@ -117,33 +152,44 @@ pub fn authenticatorGetAssertion(
     // ++++++++++++++++++++++++++++++++++++++++++++++++
     if (auth.isProtected()) {
         if (gap.pinUvAuthParam) |puap| {
-            if (!auth.token.verify_token(&gap.clientDataHash, puap.get())) {
-                return fido.ctap.StatusCodes.ctap2_err_pin_auth_invalid;
+            const puap_slice = try puap.get(auth.allocator);
+            auth.allocator.free(puap_slice);
+
+            if (!auth.token.verify_token(
+                &gap.clientDataHash,
+                puap_slice,
+            )) {
+                status.* = fido.ctap.StatusCodes.ctap2_err_pin_auth_invalid;
+                return error.PinAuthInvalid;
             }
 
             if (auth.token.permissions & 0x02 == 0) {
                 // Check if ga permission is set
-                return fido.ctap.StatusCodes.ctap2_err_pin_auth_invalid;
+                status.* = fido.ctap.StatusCodes.ctap2_err_pin_auth_invalid;
+                return error.PinAuthInvalid;
             }
 
             if (auth.token.rp_id) |rp_id| {
                 // Match rpIds if possible
-                if (!std.mem.eql(u8, gap.rpId.get(), rp_id.get())) {
+                if (!std.mem.eql(u8, gap.rpId, rp_id)) {
                     // Ids don't match
-                    return fido.ctap.StatusCodes.ctap2_err_pin_auth_invalid;
+                    status.* = fido.ctap.StatusCodes.ctap2_err_pin_auth_invalid;
+                    return error.PinAuthInvalid;
                 }
             }
 
             if (!auth.token.getUserVerifiedFlagValue()) {
-                return fido.ctap.StatusCodes.ctap2_err_pin_auth_invalid;
+                status.* = fido.ctap.StatusCodes.ctap2_err_pin_auth_invalid;
+                return error.PinAuthInvalid;
             } else {
                 uv_response = true;
             }
 
             // associate the rpId with the token
             if (auth.token.rp_id == null) {
-                auth.token.setRpId(gap.rpId.get()) catch {
-                    return fido.ctap.StatusCodes.ctap1_err_other;
+                auth.token.setRpId(gap.rpId) catch |e| {
+                    status.* = fido.ctap.StatusCodes.ctap1_err_other;
+                    return e;
                 };
             }
         } else if (uv) {
@@ -155,15 +201,23 @@ pub fn authenticatorGetAssertion(
                 .{ .id = gap.rpId },
             );
             switch (uvState) {
-                .Blocked => return fido.ctap.StatusCodes.ctap2_err_pin_blocked,
-                .Timeout => return fido.ctap.StatusCodes.ctap2_err_user_action_timeout,
+                .Blocked => {
+                    status.* = fido.ctap.StatusCodes.ctap2_err_pin_blocked;
+                    return error.PinBlocked;
+                },
+                .Timeout => {
+                    status.* = fido.ctap.StatusCodes.ctap2_err_user_action_timeout;
+                    return error.UserActionTimeout;
+                },
                 .Denied => {
                     if (auth.clientPinSupported()) |supported| {
                         if (supported and !noMcGaPermissionsWithClientPin) {
-                            return fido.ctap.StatusCodes.ctap2_err_pin_required;
+                            status.* = fido.ctap.StatusCodes.ctap2_err_pin_required;
+                            return error.PinRequired;
                         }
                     }
-                    return fido.ctap.StatusCodes.ctap2_err_operation_denied;
+                    status.* = fido.ctap.StatusCodes.ctap2_err_operation_denied;
+                    return error.OperationDenied;
                 },
                 .Accepted => {
                     uv_response = true;
@@ -188,8 +242,10 @@ pub fn authenticatorGetAssertion(
         null,
         auth.allocator,
         auth.io,
-    ) catch {
-        return fido.ctap.StatusCodes.ctap2_err_no_credentials;
+    ) catch |e| {
+        std.log.err("failed to read credential", .{});
+        status.* = fido.ctap.StatusCodes.ctap2_err_no_credentials;
+        return e;
     };
 
     while (true) {
@@ -242,13 +298,15 @@ pub fn authenticatorGetAssertion(
         null,
         auth.allocator,
         auth.io,
-    ) catch {
-        return fido.ctap.StatusCodes.ctap2_err_no_credentials;
+    ) catch |e| {
+        status.* = fido.ctap.StatusCodes.ctap2_err_no_credentials;
+        return e;
     };
     credential.deinit(auth.allocator);
 
     if (selected_credential == null) {
-        return fido.ctap.StatusCodes.ctap2_err_no_credentials;
+        status.* = fido.ctap.StatusCodes.ctap2_err_no_credentials;
+        return error.NoCredentials;
     }
 
     // ++++++++++++++++++++++++++++++++++++++++++++++++
@@ -264,7 +322,8 @@ pub fn authenticatorGetAssertion(
                     auth.allocator,
                     auth.io,
                 ) != .Accepted) {
-                    return fido.ctap.StatusCodes.ctap2_err_operation_denied;
+                    status.* = fido.ctap.StatusCodes.ctap2_err_operation_denied;
+                    return error.OperationDenied;
                 }
             }
         } else {
@@ -276,7 +335,8 @@ pub fn authenticatorGetAssertion(
                     auth.allocator,
                     auth.io,
                 ) != .Accepted) {
-                    return fido.ctap.StatusCodes.ctap2_err_operation_denied;
+                    status.* = fido.ctap.StatusCodes.ctap2_err_operation_denied;
+                    return error.OperationDenied;
                 }
             }
         }
@@ -292,7 +352,7 @@ pub fn authenticatorGetAssertion(
     // 10. Process extensions
     // ++++++++++++++++++++++++++++++++++++++++++++++++
 
-    var @"hmac-secret": ?fido.common.dt.ABS80B = null;
+    var @"hmac-secret": ?fido.ctap.extensions.Secret = null;
     if (gap.extensions) |extensions| {
         if (extensions.@"hmac-secret") |hms| {
             switch (hms) {
@@ -303,13 +363,15 @@ pub fn authenticatorGetAssertion(
                     // means the client MUST provide the pinUvAuthProtocol
                     // version with the extension request.
                     if (hmsget.pinUvAuthProtocol == null or hmsget.pinUvAuthProtocol.? != .V2) {
-                        return .ctap2_err_pin_auth_invalid;
+                        status.* = .ctap2_err_pin_auth_invalid;
+                        return error.PinAuthInvalid;
                     }
 
                     // If "up" is set to false, authenticator returns
                     // CTAP2_ERR_UNSUPPORTED_OPTION
                     if (!up) {
-                        return .ctap2_err_unsupported_option;
+                        status.* = .ctap2_err_unsupported_option;
+                        return error.UnsupportedOption;
                     }
 
                     @"hmac-secret" = hmsget.generate(
@@ -320,7 +382,8 @@ pub fn authenticatorGetAssertion(
                     );
 
                     if (stat != .ctap1_err_success) {
-                        return stat;
+                        status.* = stat;
+                        return error.Other;
                     }
                 },
                 else => {},
@@ -376,14 +439,18 @@ pub fn authenticatorGetAssertion(
     }
 
     std.crypto.hash.sha2.Sha256.hash( // calculate rpId hash
-        gap.rpId.get(),
+        gap.rpId,
         &auth_data.rpIdHash,
         .{},
     );
 
-    const ad = auth_data.encode() catch {
-        std.log.err("getAssertion: authData encode error", .{});
-        return fido.ctap.StatusCodes.ctap1_err_other;
+    var ad = std.Io.Writer.Allocating.init(auth.allocator);
+    defer ad.deinit();
+
+    auth_data.encode(&ad.writer) catch |e| {
+        std.log.err("getAssertion: authData encode error ({any})", .{e});
+        status.* = fido.ctap.StatusCodes.ctap1_err_other;
+        return e;
     };
 
     // --------------------        ----------------
@@ -401,34 +468,57 @@ pub fn authenticatorGetAssertion(
     const allocator = fba.allocator();
 
     const sig = selected_credential.?.key.sign(
-        &.{ ad.get(), &gap.clientDataHash },
+        &.{ ad.written(), &gap.clientDataHash },
         allocator,
         .{
             .sig_format = .fido,
         },
-    ) catch {
+    ) catch |e| {
         std.log.err(
             "getAssertion: signature creation failed for credential with id: {x}",
-            .{selected_credential.?.id.get()},
+            .{selected_credential.?.id},
         );
-        return fido.ctap.StatusCodes.ctap1_err_other;
+        status.* = fido.ctap.StatusCodes.ctap1_err_other;
+        return e;
     };
 
     const gar = fido.ctap.response.GetAssertion{
         .credential = fido.common.PublicKeyCredentialDescriptor.new(
-            selected_credential.?.id.get(),
+            selected_credential.?.id,
             .@"public-key",
             null,
-        ) catch {
-            return fido.ctap.StatusCodes.ctap1_err_other;
+            auth.allocator,
+        ) catch |e| {
+            status.* = fido.ctap.StatusCodes.ctap1_err_other;
+            return e;
         },
-        .authData = ad.get(),
+        .authData = ad.written(),
         .signature = sig,
         .user = user,
         .numberOfCredentials = total_credentials,
     };
+    defer gar.deinit(auth.allocator);
 
     if (total_credentials > 1) {
+        var allow_list_copy: ?std.ArrayListUnmanaged(fido.common.PublicKeyCredentialDescriptor) = null;
+        errdefer {
+            if (allow_list_copy) |*alc| {
+                for (alc.items) |elem| elem.deinit(auth.allocator);
+                alc.deinit(auth.allocator);
+            }
+        }
+
+        if (gap.allowList) |list| {
+            allow_list_copy = .empty;
+
+            for (list) |elem| {
+                try allow_list_copy.?.append(auth.allocator, elem.copy(auth.allocator) catch |e| {
+                    status.* = fido.ctap.StatusCodes.ctap1_err_other;
+                    return e;
+                });
+            }
+        }
+
         // This is important for authenticatorGetNextAssertion
         auth.getAssertion = .{
             .ts = std.Io.Timestamp.now(auth.io, .real),
@@ -436,10 +526,16 @@ pub fn authenticatorGetAssertion(
             .count = 1,
             .up = up_response,
             .uv = uv_response,
-            .allowList = gap.allowList,
-            .rpId = gap.rpId,
+            .allowList = if (allow_list_copy) |*alc| try alc.toOwnedSlice(auth.allocator) else null,
+            .rpId = try auth.allocator.dupe(u8, gap.rpId),
             .cdh = gap.clientDataHash,
         };
+    }
+    errdefer {
+        if (auth.getAssertion) |aga| {
+            aga.deinit(auth.allocator);
+        }
+        auth.getAssertion = null;
     }
 
     if (write_back) {
@@ -450,15 +546,16 @@ pub fn authenticatorGetAssertion(
             selected_credential.?,
             auth.allocator,
             auth.io,
-        ) catch {
+        ) catch |e| {
             std.log.err("getAssertion: unable to update credential", .{});
-            return fido.ctap.StatusCodes.ctap1_err_other;
+            status.* = fido.ctap.StatusCodes.ctap1_err_other;
+            return e;
         };
     }
 
-    cbor.stringify(gar, .{}, out) catch {
+    cbor.DataItem.encode(out, gar, .{}) catch |e| {
         std.log.err("getAssertion: cbor encoding error", .{});
-        return fido.ctap.StatusCodes.ctap1_err_other;
+        status.* = fido.ctap.StatusCodes.ctap1_err_other;
+        return e;
     };
-    return status;
 }

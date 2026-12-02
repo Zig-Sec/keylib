@@ -132,8 +132,8 @@ pub const UvCallback = ?*const fn (
 /// * `id != null` and `rp = null` - Return the entry with the specified `id`. This can be a credential or settings.
 /// * `id = null` and `rp != null` - Return all credentials associated with the given `rp` ID.
 pub const ReadFirstCallback = *const fn (
-    id: ?dt.ABS128B,
-    rp: ?dt.ABS128T,
+    id: ?[]const u8,
+    rp: ?[]const u8,
     hash: ?[32]u8,
     allocator: std.mem.Allocator,
     io: std.Io,
@@ -193,6 +193,27 @@ pub const Ctap2CommandMapping = struct {
 };
 
 // +++++++++++++++++++++++++++++++++++++++++++++++++++
+// Callback for generating a credential id
+// +++++++++++++++++++++++++++++++++++++++++++++++++++
+
+pub const GenCredId = *const fn (
+    allocator: std.mem.Allocator,
+    io: std.Io,
+) CallbackError![]const u8;
+
+fn gen_cred_id_default(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+) CallbackError![]const u8 {
+    const uuid = @import("uuid");
+
+    const id: u128 = uuid.v7.new(io);
+    const urn: [36]u8 = uuid.urn.serialize(id);
+
+    return try allocator.dupe(u8, &urn);
+}
+
+// +++++++++++++++++++++++++++++++++++++++++++++++++++
 // Some other (optional) callbacks
 // +++++++++++++++++++++++++++++++++++++++++++++++++++
 
@@ -231,4 +252,5 @@ pub const Callbacks = struct {
     read_settings: ReadSettingsCallback,
     write_settings: WriteSettingsCallback,
     set_pin: ?SetPin = null,
+    gen_cred_id: GenCredId = gen_cred_id_default,
 };

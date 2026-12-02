@@ -1,8 +1,6 @@
 const std = @import("std");
 const cbor = @import("zbor");
-const cks = @import("cks");
 const fido = @import("../../../main.zig");
-const uuid = @import("uuid");
 const helper = @import("helper.zig");
 
 pub fn authenticatorGetNextAssertion(
@@ -10,6 +8,30 @@ pub fn authenticatorGetNextAssertion(
     request: []const u8,
     out: *std.Io.Writer,
 ) fido.ctap.StatusCodes {
+    var status: fido.ctap.StatusCodes = .ctap1_err_success;
+
+    authenticatorGetNextAssertion_(
+        auth,
+        request,
+        out,
+        &status,
+    ) catch |e| {
+        if (status == .ctap1_err_success) {
+            status = .ctap1_err_other;
+        }
+
+        std.log.err("authenticatorGetNextAssertion request failed with error: {any}", .{e});
+    };
+
+    return status;
+}
+
+pub fn authenticatorGetNextAssertion_(
+    auth: *fido.ctap.authenticator.Auth,
+    request: []const u8,
+    out: *std.Io.Writer,
+    status: *fido.ctap.StatusCodes,
+) !void {
     _ = request;
 
     // +++++++++++++++++++++++++++++++++++++++++++++++++++++++++
@@ -20,17 +42,20 @@ pub fn authenticatorGetNextAssertion(
     const seconds_30 = 30000;
 
     if (auth.getAssertion == null) {
-        return .ctap2_err_not_allowed;
+        status.* = .ctap2_err_not_allowed;
+        return error.NotAllowed;
     }
 
     if (auth.getAssertion.?.count >= auth.getAssertion.?.total) {
         auth.getAssertion = null;
-        return .ctap2_err_not_allowed;
+        status.* = .ctap2_err_not_allowed;
+        return error.NotAllowed;
     }
 
     if (auth.getAssertion.?.ts.untilNow(auth.io, .real).toMilliseconds() > seconds_30) {
         auth.getAssertion = null;
-        return .ctap2_err_not_allowed;
+        status.* = .ctap2_err_not_allowed;
+        return error.NotAllowed;
     }
 
     // +++++++++++++++++++++++++++++++++++++++++++++++++++++++++
@@ -42,7 +67,8 @@ pub fn authenticatorGetNextAssertion(
         auth.allocator,
         auth.io,
     ) catch {
-        return fido.ctap.StatusCodes.ctap2_err_no_credentials;
+        status.* = fido.ctap.StatusCodes.ctap2_err_no_credentials;
+        return error.NoCredentials;
     };
 
     while (true) {
@@ -89,10 +115,11 @@ pub fn authenticatorGetNextAssertion(
     // +++++++++++++++++++++++++++++++++++++++++++++++++++++++++
     if (selected_credential == null) {
         std.log.err("getNextAssertion: no credential", .{});
-        return fido.ctap.StatusCodes.ctap2_err_no_credentials;
+        status.* = fido.ctap.StatusCodes.ctap2_err_no_credentials;
+        return error.NoCredentials;
     }
 
-    std.log.info("getNextAssertion: found credential\n    {s}", .{selected_credential.?.rp.id.get()});
+    std.log.info("getNextAssertion: found credential\n    {s}", .{selected_credential.?.rp.id});
     var write_back: bool = false;
     if (!auth.constSignCount) {
         selected_credential.?.sign_count += 1;
@@ -124,14 +151,18 @@ pub fn authenticatorGetNextAssertion(
         .signCount = @intCast(usageCnt),
     };
     std.crypto.hash.sha2.Sha256.hash( // calculate rpId hash
-        auth.getAssertion.?.rpId.get(),
+        auth.getAssertion.?.rpId,
         &auth_data.rpIdHash,
         .{},
     );
 
-    const ad = auth_data.encode() catch {
+    var ad = std.Io.Writer.Allocating.init(auth.allocator);
+    errdefer ad.deinit();
+
+    auth_data.encode(&ad.writer) catch {
         std.log.err("getNextAssertion: authData encode error", .{});
-        return fido.ctap.StatusCodes.ctap1_err_other;
+        status.* = fido.ctap.StatusCodes.ctap1_err_other;
+        return error.Other;
     };
 
     // --------------------        ----------------
@@ -149,7 +180,7 @@ pub fn authenticatorGetNextAssertion(
     const allocator = fba.allocator();
 
     const sig = selected_credential.?.key.sign(
-        &.{ ad.get(), &auth.getAssertion.?.cdh },
+        &.{ ad.written(), &auth.getAssertion.?.cdh },
         allocator,
         .{
             .sig_format = .fido,
@@ -157,27 +188,30 @@ pub fn authenticatorGetNextAssertion(
     ) catch {
         std.log.err(
             "getAssertion: signature creation failed for credential with id: {x}",
-            .{selected_credential.?.id.get()},
+            .{selected_credential.?.id},
         );
-        return fido.ctap.StatusCodes.ctap1_err_other;
+        status.* = fido.ctap.StatusCodes.ctap1_err_other;
+        return error.Other;
     };
 
     const gar = fido.ctap.response.GetAssertion{
         .credential = fido.common.PublicKeyCredentialDescriptor.new(
-            selected_credential.?.id.get(),
+            selected_credential.?.id,
             .@"public-key",
             null,
+            auth.allocator,
         ) catch {
-            return fido.ctap.StatusCodes.ctap1_err_other;
+            status.* = fido.ctap.StatusCodes.ctap1_err_other;
+            return error.Other;
         },
-        .authData = ad.get(),
+        .authData = ad.written(),
         .signature = sig,
         .user = user,
     };
 
-    cbor.stringify(gar, .{}, out) catch {
+    cbor.DataItem.encode(out, gar, .{}) catch {
         std.log.err("getNextAssertion: cbor encoding error", .{});
-        return fido.ctap.StatusCodes.ctap1_err_other;
+        status.* = fido.ctap.StatusCodes.ctap1_err_other;
+        return error.Other;
     };
-    return .ctap1_err_success;
 }

@@ -113,7 +113,7 @@ pub fn main(init: std.process.Init) !void {
         },
         // Here we initialize the pinUvAuth token data structure wich handles the generation
         // and management of pinUvAuthTokens.
-        .token = keylib.ctap.pinuv.PinUvAuth.v2(init.io),
+        .token = keylib.ctap.pinuv.PinUvAuth.v2(init.io, allocator),
         // The Io interface provides the following:
         // - Cryptographically Secure Pseudo Random Number Generator (CSPRNG)
         // - Timestamps
@@ -169,7 +169,23 @@ pub fn main(init: std.process.Init) !void {
                     // it to the handle() function of our authenticator.
                     .cbor => {
                         var out: [7609]u8 = undefined;
-                        const r = auth.handle(&out, res.getData());
+
+                        var auth_future = init.io.async(
+                            keylib.ctap.authenticator.Auth.handle,
+                            .{
+                                &auth,
+                                &out,
+                                res.getData(),
+                            },
+                        );
+                        var keep_alive_future = init.io.async(
+                            doKeepAliveLoop,
+                            .{ init.io, res.cid, &u },
+                        );
+
+                        const r: []const u8 = auth_future.await(init.io);
+                        keep_alive_future.cancel(init.io) catch {};
+
                         @memcpy(res._data[0..r.len], r);
                         res.len = r.len;
                     },
@@ -201,6 +217,31 @@ pub fn main(init: std.process.Init) !void {
     }
 }
 
+fn doKeepAliveLoop(io: std.Io, cid: u32, u: *uhid.Uhid) !void {
+    // CID (4) || CMD (1) || BCNTH (1) || BCNTL (1) || DATA
+    var buffer: [64]u8 = undefined;
+    std.mem.writeInt(u32, buffer[0..4], cid, .big);
+    buffer[4] = 0x3b | 0b10000000; // CTAPHID_KEEPALIVE
+    buffer[5] = 0;
+    buffer[6] = 1;
+    buffer[7] = 1; // The authenticator is still processing the current request.
+
+    while (true) {
+        try io.sleep(.fromMilliseconds(50), .awake);
+
+        var read_buffer: [64]u8 = @splat(0);
+        if (u.read(&read_buffer)) |packet| {
+            const cid2 = std.mem.readInt(u32, packet[0..4], .big);
+            std.log.debug("{x}", .{packet});
+            if (cid2 == cid) std.log.debug("cid: {d}", .{cid});
+            if (packet[4] & 0b0111111 == 0x11) std.log.warn("received CTAPHID_CANCEL from cid '{d}'", .{cid});
+        }
+
+        try u.write(&buffer);
+        std.log.debug("CTAPHID_KEEPALIVE", .{});
+    }
+}
+
 // /////////////////////////////////////////
 // Data
 // /////////////////////////////////////////
@@ -208,8 +249,8 @@ pub fn main(init: std.process.Init) !void {
 // For this example we use a volatile storage solution for our credentials.
 var data_set: std.ArrayListUnmanaged(Credential) = .empty;
 var fetch_index: ?usize = null;
-var fetch_id: ?dt.ABS128B = null;
-var fetch_rp: ?dt.ABS128T = null;
+var fetch_id: ?[]const u8 = null;
+var fetch_rp: ?[]const u8 = null;
 
 // /////////////////////////////////////////
 // Auth
@@ -278,8 +319,8 @@ pub fn my_up(
 }
 
 pub fn my_read_first(
-    id: ?dt.ABS128B,
-    rp: ?dt.ABS128T,
+    id: ?[]const u8,
+    rp: ?[]const u8,
     hash: ?[32]u8,
     a: std.mem.Allocator,
     io: std.Io,
@@ -290,19 +331,24 @@ pub fn my_read_first(
     _ = io;
 
     std.log.info("my_first_read: {s}, {s}", .{
-        if (id) |uid| uid.get() else "n.a.",
-        if (rp) |rpid| rpid.get() else "n.a.",
+        if (id) |uid| uid else "n.a.",
+        if (rp) |rpid| rpid else "n.a.",
     });
 
     if (id != null) {
-        fetch_id = id;
+        if (fetch_id) |id_| {
+            a.free(id_);
+            fetch_id = null;
+        }
+        fetch_id = try a.dupe(u8, id.?);
         fetch_index = 0;
 
         while (fetch_index.? < data_set.items.len) : (fetch_index.? += 1) {
-            if (std.mem.eql(u8, data_set.items[fetch_index.?].id.get(), id.?.get())) {
+            if (std.mem.eql(u8, data_set.items[fetch_index.?].id, id.?)) {
                 const v = data_set.items[fetch_index.?];
                 fetch_index.? += 1;
                 if (fetch_index.? >= data_set.items.len) {
+                    a.free(fetch_id.?);
                     fetch_id = null;
                     fetch_index = null;
                 }
@@ -312,15 +358,22 @@ pub fn my_read_first(
 
         return error.DoesNotExist;
     } else if (rp != null) {
-        fetch_rp = rp;
+        if (fetch_rp) |rp_| {
+            a.free(rp_);
+            fetch_rp = null;
+        }
+        fetch_rp = try a.dupe(u8, rp.?);
         fetch_index = 0;
 
         while (fetch_index.? < data_set.items.len) : (fetch_index.? += 1) {
-            if (std.mem.eql(u8, data_set.items[fetch_index.?].rp.id.get(), rp.?.get())) {
+            if (std.mem.eql(u8, data_set.items[fetch_index.?].rp.id, rp.?)) {
                 const v = data_set.items[fetch_index.?];
                 fetch_index.? += 1;
                 if (fetch_index.? >= data_set.items.len) {
-                    fetch_rp = null;
+                    if (fetch_rp) |rp_| {
+                        a.free(rp_);
+                        fetch_rp = null;
+                    }
                     fetch_index = null;
                 }
                 return try v.copy(a);
@@ -356,25 +409,32 @@ pub fn my_read_next(
 
     std.log.info("my_read_next: {any}, {s}, {s}", .{
         fetch_index,
-        if (fetch_id) |uid| uid.get() else "n.a.",
-        if (fetch_rp) |rpid| rpid.get() else "n.a.",
+        if (fetch_id) |uid| uid else "n.a.",
+        if (fetch_rp) |rpid| rpid else "n.a.",
     });
 
     if (fetch_index != null) {
         std.log.info("my_read_next: fetch index not null", .{});
         if (fetch_index.? >= data_set.items.len) {
             fetch_index = null;
-            fetch_id = null;
-            fetch_rp = null;
+            if (fetch_id) |id_| {
+                a.free(id_);
+                fetch_id = null;
+            }
+            if (fetch_rp) |rp_| {
+                a.free(rp_);
+                fetch_rp = null;
+            }
             return error.DoesNotExist;
         }
 
         if (fetch_id) |id| {
             while (fetch_index.? < data_set.items.len) : (fetch_index.? += 1) {
-                if (std.mem.eql(u8, data_set.items[fetch_index.?].id.get(), id.get())) {
+                if (std.mem.eql(u8, data_set.items[fetch_index.?].id, id)) {
                     const v = data_set.items[fetch_index.?];
                     fetch_index.? += 1;
                     if (fetch_index.? >= data_set.items.len) {
+                        a.free(id);
                         fetch_id = null;
                         fetch_index = null;
                     }
@@ -386,10 +446,11 @@ pub fn my_read_next(
 
         if (fetch_rp) |id| {
             while (fetch_index.? < data_set.items.len) : (fetch_index.? += 1) {
-                if (std.mem.eql(u8, data_set.items[fetch_index.?].rp.id.get(), id.get())) {
+                if (std.mem.eql(u8, data_set.items[fetch_index.?].rp.id, id)) {
                     const v = data_set.items[fetch_index.?];
                     fetch_index.? += 1;
                     if (fetch_index.? >= data_set.items.len) {
+                        a.free(id);
                         fetch_rp = null;
                         fetch_index = null;
                     }
@@ -414,7 +475,7 @@ pub fn my_write(
     var i: usize = 0;
 
     while (i < data_set.items.len) : (i += 1) {
-        if (std.mem.eql(u8, data_set.items[i].id.get(), data.id.get())) {
+        if (std.mem.eql(u8, data_set.items[i].id, data.id)) {
             // The data set is not managed by the authenticator instance, i.e.,
             // we don't use the alllocator passed by the authenticator, even though
             // one can use the same allocator.
