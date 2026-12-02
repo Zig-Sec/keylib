@@ -33,6 +33,10 @@ pub fn authenticatorGetAssertion_(
     out: *std.Io.Writer,
     status: *fido.ctap.StatusCodes,
 ) !void {
+    var arena = std.heap.ArenaAllocator.init(auth.allocator);
+    defer _ = arena.reset(.free_all);
+    const allocator = arena.allocator();
+
     var reader = std.Io.Reader.fixed(request);
     const di = cbor.DataItem.new(&reader) catch |e| {
         status.* = .ctap2_err_invalid_cbor;
@@ -41,14 +45,14 @@ pub fn authenticatorGetAssertion_(
     const gap = di.decode(
         fido.ctap.request.GetAssertion,
         .{
-            .allocator = auth.allocator,
+            .allocator = allocator,
         },
     ) catch |e| {
         std.log.err("unable to map request to `GetAssertion` data type", .{});
         status.* = .ctap2_err_invalid_cbor;
         return e;
     };
-    defer gap.deinit(auth.allocator);
+    //defer gap.deinit(auth.allocator);
 
     // ++++++++++++++++++++++++++++++++++++++++++++++++
     // 1. and 2. Verify pinUvAuthParam
@@ -152,8 +156,8 @@ pub fn authenticatorGetAssertion_(
     // ++++++++++++++++++++++++++++++++++++++++++++++++
     if (auth.isProtected()) {
         if (gap.pinUvAuthParam) |puap| {
-            const puap_slice = try puap.get(auth.allocator);
-            auth.allocator.free(puap_slice);
+            const puap_slice = try puap.get(allocator);
+            //defer auth.allocator.free(puap_slice);
 
             if (!auth.token.verify_token(
                 &gap.clientDataHash,
@@ -444,8 +448,8 @@ pub fn authenticatorGetAssertion_(
         .{},
     );
 
-    var ad = std.Io.Writer.Allocating.init(auth.allocator);
-    defer ad.deinit();
+    var ad = std.Io.Writer.Allocating.init(allocator);
+    //defer ad.deinit();
 
     auth_data.encode(&ad.writer) catch |e| {
         std.log.err("getAssertion: authData encode error ({any})", .{e});
@@ -465,11 +469,11 @@ pub fn authenticatorGetAssertion_(
     //                           ASSERTION SIGNATURE
     var sig_buffer: [256]u8 = undefined;
     var fba = std.heap.FixedBufferAllocator.init(&sig_buffer);
-    const allocator = fba.allocator();
+    const fba_allocator = fba.allocator();
 
     const sig = selected_credential.?.key.sign(
         &.{ ad.written(), &gap.clientDataHash },
-        allocator,
+        fba_allocator,
         .{
             .sig_format = .fido,
         },
@@ -487,7 +491,7 @@ pub fn authenticatorGetAssertion_(
             selected_credential.?.id,
             .@"public-key",
             null,
-            auth.allocator,
+            allocator,
         ) catch |e| {
             status.* = fido.ctap.StatusCodes.ctap1_err_other;
             return e;
@@ -497,9 +501,13 @@ pub fn authenticatorGetAssertion_(
         .user = user,
         .numberOfCredentials = total_credentials,
     };
-    defer gar.deinit(auth.allocator);
+    //defer gar.deinit(auth.allocator);
 
     if (total_credentials > 1) {
+        if (auth.getAssertion) |auga| {
+            auga.deinit(auth.allocator);
+        }
+
         var allow_list_copy: ?std.ArrayListUnmanaged(fido.common.PublicKeyCredentialDescriptor) = null;
         errdefer {
             if (allow_list_copy) |*alc| {

@@ -47,12 +47,14 @@ pub fn authenticatorGetNextAssertion_(
     }
 
     if (auth.getAssertion.?.count >= auth.getAssertion.?.total) {
+        auth.getAssertion.?.deinit(auth.allocator);
         auth.getAssertion = null;
         status.* = .ctap2_err_not_allowed;
         return error.NotAllowed;
     }
 
     if (auth.getAssertion.?.ts.untilNow(auth.io, .real).toMilliseconds() > seconds_30) {
+        auth.getAssertion.?.deinit(auth.allocator);
         auth.getAssertion = null;
         status.* = .ctap2_err_not_allowed;
         return error.NotAllowed;
@@ -157,7 +159,7 @@ pub fn authenticatorGetNextAssertion_(
     );
 
     var ad = std.Io.Writer.Allocating.init(auth.allocator);
-    errdefer ad.deinit();
+    defer ad.deinit();
 
     auth_data.encode(&ad.writer) catch {
         std.log.err("getNextAssertion: authData encode error", .{});
@@ -208,10 +210,16 @@ pub fn authenticatorGetNextAssertion_(
         .signature = sig,
         .user = user,
     };
+    defer gar.deinit(auth.allocator);
 
     cbor.DataItem.encode(out, gar, .{}) catch {
         std.log.err("getNextAssertion: cbor encoding error", .{});
         status.* = fido.ctap.StatusCodes.ctap1_err_other;
         return error.Other;
     };
+
+    if (auth.getAssertion.?.count == auth.getAssertion.?.total) {
+        auth.getAssertion.?.deinit(auth.allocator);
+        auth.getAssertion = null;
+    }
 }

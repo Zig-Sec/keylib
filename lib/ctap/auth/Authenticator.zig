@@ -280,7 +280,7 @@ pub const Auth = struct {
         return self.settings.options.noMcGaPermissionsWithClientPin;
     }
 
-    pub fn deinit(self: *const @This()) void {
+    pub fn deinit(self: *@This()) void {
         self.token.deinit(self.allocator);
 
         if (self.getAssertion) |ga| {

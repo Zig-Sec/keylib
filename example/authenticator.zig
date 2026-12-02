@@ -133,6 +133,8 @@ pub fn main(init: std.process.Init) !void {
         // you may not change it!
         .general_backup_eligibility = true,
     };
+    defer auth.deinit();
+
     try auth.init();
 
     // Here we instantiate a CTAPHID handler.

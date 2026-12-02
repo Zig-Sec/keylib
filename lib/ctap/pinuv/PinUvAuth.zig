@@ -79,7 +79,7 @@ pub const AuthenticateValue = union(enum) {
     }
 };
 
-pub fn deinit(self: *const @This(), allocator: std.mem.Allocator) void {
+pub fn deinit(self: *@This(), allocator: std.mem.Allocator) void {
     if (self.rp_id) |id| allocator.free(id);
     self.rp_id = null;
 }

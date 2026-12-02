@@ -73,9 +73,9 @@ pub fn deinit(self: *@This(), allocator: std.mem.Allocator) void {
 
 pub fn copy(self: *const @This(), allocator: std.mem.Allocator) !@This() {
     return .{
-        .id = self.id,
-        .user = self.user,
-        .rp = self.rp,
+        .id = try allocator.dupe(u8, self.id),
+        .user = try self.user.copy(allocator),
+        .rp = try self.rp.copy(allocator),
         .sign_count = self.sign_count,
         .key = try self.key.copy(allocator),
         .created = self.created,
