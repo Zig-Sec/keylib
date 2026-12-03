@@ -306,7 +306,7 @@ pub fn authenticatorGetAssertion_(
         status.* = fido.ctap.StatusCodes.ctap2_err_no_credentials;
         return e;
     };
-    credential.deinit(auth.allocator);
+    credential.deinit(auth.allocator); // we discard it right away
 
     if (selected_credential == null) {
         status.* = fido.ctap.StatusCodes.ctap2_err_no_credentials;

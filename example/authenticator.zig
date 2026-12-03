@@ -34,17 +34,10 @@ pub fn main(init: std.process.Init) !void {
     defer {
         for (data_set.items) |*item| item.deinit(allocator);
         data_set.deinit(allocator);
+        // State of an unfinished read_first/read_next iteration.
+        if (fetch_id) |id| allocator.free(id);
+        if (fetch_rp) |rp| allocator.free(rp);
     }
-
-    //const rng: std.Random.IoSource = .{ .io = init.io };
-    //var irng = rng.interface();
-
-    //// a static credential to work with
-    //try data_set.append(.{
-    //    .id = "\xb4\x40\xa4\xed\x80\x92\xe6\x9b\x19\x25\x2d\x25\x84\xc2\xa4\xce\x56\x38\x66\xd6\x4d\xb3\x13\x4e\x48\xd6\x1b\xc2\xb9\x32\xae\x23",
-    //    .rp = "trust-anchor.testbed.oidcfed.incubator.geant.org",
-    //    .data = "A96269645820B440A4ED8092E69B19252D2584C2A4CE563866D64DB3134E48D61BC2B932AE236475736572A26269644C0C430EFFFF5F5F5F44454D4F646E616D6565657277696E627270A1626964783074727573742D616E63686F722E746573746265642E6F6964636665642E696E63756261746F722E6765616E742E6F72676A7369676E5F636F756E740063616C676545733235366B707269766174655F6B657958201BA2453ED863B547C93AE1B2244459F2E403FC8E951B15F458335DFB3C80397467637265617465641B0000018D75C3FDC86C646973636F76657261626C65F56A657874656E73696F6E7382A26565787449644B6372656450726F746563746865787456616C7565581875736572566572696669636174696F6E4F7074696F6E616CA26565787449644569647049646865787456616C7565584168747470733A2F2F74727573742D616E63686F722E746573746265642E6F6964636665642E696E63756261746F722E6765616E742E6F72672F6F6964632F6F702F",
-    //});
 
     // The Auth struct is the most important part of your authenticator. It defines
     // its capabilities and behavior.
@@ -149,13 +142,23 @@ pub fn main(init: std.process.Init) !void {
     };
     defer u.close();
 
-    // This is a ugly way to terminate the loop after
-    // a few rounds and get potential memory leaks printed
-    // (see if-statement below)
-    //var count: u8 = 0;
+    // Pressing Ctrl+D (EOF on stdin) terminates the main loop gracefully, i.e. all
+    // deferred cleanup runs and the DebugAllocator reports potential memory leaks.
+    // We only watch stdin if it's a terminal; otherwise (e.g. stdin redirected
+    // from /dev/null) we would read EOF immediately and exit right away.
+    const stdin = std.Io.File.stdin();
+    const watch_stdin = stdin.isTty(init.io) catch false;
+    if (watch_stdin) std.log.info("press Ctrl+D to stop the authenticator", .{});
 
     // This is the main loop
     while (true) {
+        // Checked between requests, so a request that is being processed
+        // always completes before we shut down.
+        if (watch_stdin and stdinClosed(stdin)) {
+            std.log.info("received Ctrl+D, shutting down", .{});
+            break;
+        }
+
         // We read in usb packets with a size of 64 bytes.
         var buffer: [64]u8 = @splat(0);
         if (u.read(&buffer)) |packet| {
@@ -197,26 +200,37 @@ pub fn main(init: std.process.Init) !void {
                 var iter = res.iterator();
                 // Here we iterate over the response packets of our authenticator.
                 while (iter.next()) |p| {
-                    //const p_ = try init.gpa.dupe(u8, p);
-                    //defer init.gpa.free(p_);
-
-                    //if (irng.boolean()) {
-                    //    const i = irng.intRangeAtMost(usize, 0, p.len - 1);
-                    //    p_[i] = irng.int(u8);
-                    //}
-
                     u.write(p) catch {
                         break :blk;
                     };
                 }
-
-                //count += 1;
-                //if (count > 20) return;
             }
         }
 
         init.io.sleep(std.Io.Duration.fromMilliseconds(25), .real) catch {};
     }
+}
+
+/// Returns `true` if stdin reached EOF, i.e. the user pressed Ctrl+D.
+///
+/// Never blocks: stdin is polled with a timeout of 0 and only read if data
+/// (or EOF) is available. Lines typed by the user are read and discarded.
+fn stdinClosed(stdin: std.Io.File) bool {
+    var fds = [_]std.posix.pollfd{.{
+        .fd = stdin.handle,
+        .events = std.posix.POLL.IN,
+        .revents = 0,
+    }};
+    const n = std.posix.poll(&fds, 0) catch return false;
+    if (n == 0) return false;
+
+    // The terminal went away (e.g. the terminal window was closed).
+    if (fds[0].revents & (std.posix.POLL.HUP | std.posix.POLL.ERR) != 0) return true;
+
+    // In canonical terminal mode Ctrl+D on an empty line makes read() return 0.
+    var buf: [256]u8 = undefined;
+    const len = std.posix.read(stdin.handle, &buf) catch return false;
+    return len == 0;
 }
 
 fn doKeepAliveLoop(io: std.Io, cid: u32, u: *uhid.Uhid) !void {
