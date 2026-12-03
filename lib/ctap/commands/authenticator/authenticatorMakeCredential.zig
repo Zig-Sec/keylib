@@ -544,7 +544,13 @@ pub fn authenticatorMakeCredential_(
                 std.log.info("makeCredential: overwriting existing credentials with id {s}", .{
                     credential.id,
                 });
-                entry.id = credential.id;
+                // `credential` is owned by auth.allocator and freed below, so
+                // copy the id into the request arena.
+                entry.id = allocator.dupe(u8, credential.id) catch |e| {
+                    credential.deinit(auth.allocator);
+                    status.* = fido.ctap.StatusCodes.ctap1_err_other;
+                    return e;
+                };
                 credential.deinit(auth.allocator);
                 break :outer;
             } else {

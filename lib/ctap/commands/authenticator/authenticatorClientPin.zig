@@ -27,11 +27,7 @@ pub fn authenticatorClientPin(
     ) catch {
         return .ctap2_err_invalid_cbor;
     };
-    defer {
-        if (client_pin_param.keyAgreement) |ka| {
-            ka.deinit(auth.allocator);
-        }
-    }
+    defer client_pin_param.deinit(auth.allocator);
 
     var client_pin_response: ?fido.ctap.response.ClientPin = null;
     defer if (client_pin_response) |cpr| {

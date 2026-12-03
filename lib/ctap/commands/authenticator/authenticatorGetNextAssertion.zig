@@ -210,7 +210,7 @@ pub fn authenticatorGetNextAssertion_(
         .signature = sig,
         .user = user,
     };
-    defer gar.deinit(auth.allocator);
+    defer gar.credential.deinit(auth.allocator); // all other fields are not owned by 'gar'
 
     cbor.DataItem.encode(out, gar, .{}) catch {
         std.log.err("getNextAssertion: cbor encoding error", .{});

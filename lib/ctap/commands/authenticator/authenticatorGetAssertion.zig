@@ -506,7 +506,14 @@ pub fn authenticatorGetAssertion_(
     if (total_credentials > 1) {
         if (auth.getAssertion) |auga| {
             auga.deinit(auth.allocator);
+            auth.getAssertion = null;
         }
+
+        const rp_id_copy = auth.allocator.dupe(u8, gap.rpId) catch |e| {
+            status.* = fido.ctap.StatusCodes.ctap1_err_other;
+            return e;
+        };
+        errdefer auth.allocator.free(rp_id_copy);
 
         var allow_list_copy: ?std.ArrayListUnmanaged(fido.common.PublicKeyCredentialDescriptor) = null;
         errdefer {
@@ -520,12 +527,25 @@ pub fn authenticatorGetAssertion_(
             allow_list_copy = .empty;
 
             for (list) |elem| {
-                try allow_list_copy.?.append(auth.allocator, elem.copy(auth.allocator) catch |e| {
+                const elem_copy = elem.copy(auth.allocator) catch |e| {
                     status.* = fido.ctap.StatusCodes.ctap1_err_other;
                     return e;
-                });
+                };
+                allow_list_copy.?.append(auth.allocator, elem_copy) catch |e| {
+                    elem_copy.deinit(auth.allocator);
+                    status.* = fido.ctap.StatusCodes.ctap1_err_other;
+                    return e;
+                };
             }
         }
+
+        // toOwnedSlice is the last fallible step; afterwards ownership of all
+        // copies moves into auth.getAssertion.
+        const allow_list_slice: ?[]const fido.common.PublicKeyCredentialDescriptor =
+            if (allow_list_copy) |*alc| alc.toOwnedSlice(auth.allocator) catch |e| {
+                status.* = fido.ctap.StatusCodes.ctap1_err_other;
+                return e;
+            } else null;
 
         // This is important for authenticatorGetNextAssertion
         auth.getAssertion = .{
@@ -534,8 +554,8 @@ pub fn authenticatorGetAssertion_(
             .count = 1,
             .up = up_response,
             .uv = uv_response,
-            .allowList = if (allow_list_copy) |*alc| try alc.toOwnedSlice(auth.allocator) else null,
-            .rpId = try auth.allocator.dupe(u8, gap.rpId),
+            .allowList = allow_list_slice,
+            .rpId = rp_id_copy,
             .cdh = gap.clientDataHash,
         };
     }
