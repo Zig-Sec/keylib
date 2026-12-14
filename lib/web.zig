@@ -114,6 +114,21 @@ pub const create = struct {
 
             return out.toOwnedSlice();
         }
+
+        pub fn fromJsonAlloc(
+            allocator: std.mem.Allocator,
+            slice: []const u8,
+        ) !@This() {
+            return try std.json.parseFromSliceLeaky(
+                Response,
+                allocator,
+                slice,
+                .{
+                    .allocate = .alloc_always,
+                    .ignore_unknown_fields = true,
+                },
+            );
+        }
     };
 
     pub const Request = struct {
@@ -297,4 +312,23 @@ test "deserialize registrarion options generated using py_webauthn #2" {
 
     const opts = try create.Request.fromJsonAlloc(std.testing.allocator, creation_options);
     defer opts.deinit(std.testing.allocator);
+}
+
+test "deserialize navigator.credentials.create response #1" {
+    const allocator = std.testing.allocator;
+
+    const r =
+        \\{"authenticatorAttachment":"cross-platform","clientExtensionResults":{},"id":"ZW9VfAkGQjz0MQ_GQNA0GfMcU0E9Y1glqqU6Ub5J3hrFb8VAalDu7MmYNEMPtKtDFKdXaAo4amKpMYjGAYwcgQ","rawId":"ZW9VfAkGQjz0MQ_GQNA0GfMcU0E9Y1glqqU6Ub5J3hrFb8VAalDu7MmYNEMPtKtDFKdXaAo4amKpMYjGAYwcgQ","response":{"attestationObject":"o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVjESZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2NFAAAAAS_AV5-BE0fqsRa7Wo25ICoAQGVvVXwJBkI89DEPxkDQNBnzHFNBPWNYJaqlOlG-Sd4axW_FQGpQ7uzJmDRDD7SrQxSnV2gKOGpiqTGIxgGMHIGlAQIDJiABIVggulcPQHTbOSYnDeisHaHlmZVkzjpSkdTpvOF38s17nSEiWCDP6fGiYvxKIHVmI2moIhZbYmPzZA4_XdR8zGWiWQdr3A","authenticatorData":"SZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2NFAAAAAS_AV5-BE0fqsRa7Wo25ICoAQGVvVXwJBkI89DEPxkDQNBnzHFNBPWNYJaqlOlG-Sd4axW_FQGpQ7uzJmDRDD7SrQxSnV2gKOGpiqTGIxgGMHIGlAQIDJiABIVggulcPQHTbOSYnDeisHaHlmZVkzjpSkdTpvOF38s17nSEiWCDP6fGiYvxKIHVmI2moIhZbYmPzZA4_XdR8zGWiWQdr3A","clientDataJSON":"eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiQlBHRkhkNm1Wa1VWNlVXbXBJNWEzZXI4U1I1SE5ONUNHYlVrTGtQdWFIc3Vsd251THZqOGlVbDJpbzBCcVNMdkRHTmRVT2hCNjR2d1VEbmdKcFJZY2ciLCJvcmlnaW4iOiJodHRwOi8vbG9jYWxob3N0OjgwODAiLCJjcm9zc09yaWdpbiI6ZmFsc2V9","publicKey":"MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEulcPQHTbOSYnDeisHaHlmZVkzjpSkdTpvOF38s17nSHP6fGiYvxKIHVmI2moIhZbYmPzZA4_XdR8zGWiWQdr3A","publicKeyAlgorithm":-7,"transports":["usb"]},"type":"public-key"}
+    ;
+
+    const response = try create.Response.fromJsonAlloc(
+        allocator,
+        r,
+    );
+    defer response.deinit(allocator);
+
+    try std.testing.expectEqualStrings("ZW9VfAkGQjz0MQ_GQNA0GfMcU0E9Y1glqqU6Ub5J3hrFb8VAalDu7MmYNEMPtKtDFKdXaAo4amKpMYjGAYwcgQ", response.id);
+    try std.testing.expectEqualStrings("ZW9VfAkGQjz0MQ_GQNA0GfMcU0E9Y1glqqU6Ub5J3hrFb8VAalDu7MmYNEMPtKtDFKdXaAo4amKpMYjGAYwcgQ", response.rawId);
+    try std.testing.expectEqualStrings("o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVjESZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2NFAAAAAS_AV5-BE0fqsRa7Wo25ICoAQGVvVXwJBkI89DEPxkDQNBnzHFNBPWNYJaqlOlG-Sd4axW_FQGpQ7uzJmDRDD7SrQxSnV2gKOGpiqTGIxgGMHIGlAQIDJiABIVggulcPQHTbOSYnDeisHaHlmZVkzjpSkdTpvOF38s17nSEiWCDP6fGiYvxKIHVmI2moIhZbYmPzZA4_XdR8zGWiWQdr3A", response.response.attestationObject);
+    try std.testing.expectEqual(client.AuthenticatorAttachment.@"cross-platform", response.authenticatorAttachment);
 }
