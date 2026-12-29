@@ -177,13 +177,9 @@ pub fn authenticatorGetNextAssertion_(
     //                                    |
     //                                    v
     //                           ASSERTION SIGNATURE
-    var sig_buffer: [256]u8 = undefined;
-    var fba = std.heap.FixedBufferAllocator.init(&sig_buffer);
-    const allocator = fba.allocator();
-
     const sig = selected_credential.?.key.sign(
         &.{ ad.written(), &auth.getAssertion.?.cdh },
-        allocator,
+        auth.allocator,
         .{
             .sig_format = .fido,
         },
@@ -195,6 +191,7 @@ pub fn authenticatorGetNextAssertion_(
         status.* = fido.ctap.StatusCodes.ctap1_err_other;
         return error.Other;
     };
+    defer auth.allocator.free(sig);
 
     const gar = fido.ctap.response.GetAssertion{
         .credential = fido.common.PublicKeyCredentialDescriptor.new(

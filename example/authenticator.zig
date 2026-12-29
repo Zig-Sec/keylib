@@ -98,7 +98,8 @@ pub fn main(init: std.process.Init) !void {
             .transports = &.{.usb},
             // The algorithms you support.
             .algorithms = &.{
-                .{ .alg = .@"ML-DSA-87" },
+                .{ .alg = .@"ML-DSA-65" },
+                .{ .alg = .@"ML-DSA-44" },
                 .{ .alg = .Es256 },
             },
             .firmwareVersion = 0xcafe,
@@ -200,9 +201,14 @@ pub fn main(init: std.process.Init) !void {
                 var iter = res.iterator();
                 // Here we iterate over the response packets of our authenticator.
                 while (iter.next()) |p| {
-                    u.write(p) catch {
+                    u.write(p) catch |e| {
+                        std.log.warn("error during packet write: {any}", .{e});
                         break :blk;
                     };
+
+                    // hidraw buffers only 63 reports per reader and silently drops the rest.
+                    // uhid has no backpressure, so pace like a full-speed USB endpoint.
+                    init.io.sleep(.fromMilliseconds(1), .awake) catch {};
                 }
             }
         }

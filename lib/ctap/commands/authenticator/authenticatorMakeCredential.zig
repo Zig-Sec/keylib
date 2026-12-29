@@ -67,9 +67,11 @@ pub fn authenticatorMakeCredential_(
     // 3. Validate pubKeyCredParams
     // ++++++++++++++++++++++++++++++++++++++++++++++++
     const alg = if (auth.selectSignatureAlgorithm(mcp.pubKeyCredParams)) |alg| alg else {
+        std.log.warn("no matching algorithms between client and authenticator", .{});
         status.* = fido.ctap.StatusCodes.ctap2_err_unsupported_algorithm;
         return error.UnsupportedAlgorithm;
     };
+    std.log.debug("selected alg: {any}", .{alg});
 
     // ++++++++++++++++++++++++++++++++++++++++++++++++
     // 4. we'll create the response struct later on!
@@ -484,7 +486,7 @@ pub fn authenticatorMakeCredential_(
     // 16. Create a new credential
     // ++++++++++++++++++++++++++++++++++++++++++++++++
 
-    const key_pair = cbor.cose.Key.generate(
+    const key_pair = auth.callbacks.gen_key(
         alg,
         allocator,
         auth.io,

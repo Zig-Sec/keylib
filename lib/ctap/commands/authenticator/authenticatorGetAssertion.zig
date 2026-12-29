@@ -467,13 +467,9 @@ pub fn authenticatorGetAssertion_(
     //                                    |
     //                                    v
     //                           ASSERTION SIGNATURE
-    var sig_buffer: [256]u8 = undefined;
-    var fba = std.heap.FixedBufferAllocator.init(&sig_buffer);
-    const fba_allocator = fba.allocator();
-
     const sig = selected_credential.?.key.sign(
         &.{ ad.written(), &gap.clientDataHash },
-        fba_allocator,
+        allocator,
         .{
             .sig_format = .fido,
         },

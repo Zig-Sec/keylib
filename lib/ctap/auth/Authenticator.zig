@@ -168,12 +168,11 @@ pub const Auth = struct {
         out: *[fido.ctap.transports.ctaphid.authenticator.MAX_DATA_SIZE]u8,
         request: []const u8,
     ) []const u8 {
-        var buffer: [fido.ctap.transports.ctaphid.authenticator.MAX_DATA_SIZE]u8 = undefined;
-        var fba = std.heap.FixedBufferAllocator.init(&buffer);
-        const allocator = fba.allocator();
-        // Buffer for the response message
-        var res = std.Io.Writer.Allocating.init(allocator);
-        var response = &res.writer;
+        // Encode the response directly into `out`. An allocating writer would
+        // over-allocate while growing and fail well before `out` is full.
+        var res = std.Io.Writer.fixed(out);
+        const response = &res;
+
         response.writeByte(0x00) catch {
             std.log.err("Auth.handle: unable to initialize response", .{});
             out[0] = @backingInt(StatusCodes.ctap1_err_other);
@@ -221,9 +220,8 @@ pub const Auth = struct {
             return out[0..1];
         }
 
-        std.log.debug("response({d}): {x}", .{ cmd, res.written() });
-        @memcpy(out[0..res.written().len], res.written());
-        return out[0..res.written().len];
+        std.log.debug("response({d}): {x}", .{ cmd, res.buffered() });
+        return res.buffered();
     }
 
     /// Given a set of credential parameters, select the first algorithm that is also supported by the authenticator.

@@ -13,7 +13,7 @@ This package can serve two purposes:
         - [PassKeeZero](https://codeberg.org/r4gus/PassKeeZ-Zero) - Turn your Raspberry Pi Zero 2 W into a FIDO2 security key
     - Test the example using one of the following test sites:
         - [passkey.org](https://passkey.org)
-        - [webauthn.io](https://webauthn.io/)
+        - [webauthn.io](https://webauthn.io/ - supports ML-DSA 44/65/87 for account creation
         - [passkeys.io](https://www.passkeys.io/)
         - [Corbado PRF (hmac-secret) test site](https://webauthn-passkeys-prf-demo.explore.corbado.com)
     - but you can also use the library on embedded devices, e.g. to create your own security key (similar to YubiKey, SoloKey, ...)

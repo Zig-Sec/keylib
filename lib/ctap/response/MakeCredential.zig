@@ -166,12 +166,11 @@ pub fn cborDecode(
             },
             // authData
             2 => {
-                var buffer: [1024]u8 = @splat(0);
-                const slen = try value.getLength();
-                if (slen > buffer[0..].len) return error.BufferTooSmall;
-                _ = try value.getStringSliceStrict(buffer[0..slen]);
+                // The size depends on the public key (e.g. ~2 KiB for ML-DSA-65).
+                const raw = try value.getStringAlloc(a);
+                defer a.free(raw);
 
-                var reader = std.Io.Reader.fixed(buffer[0..slen]);
+                var reader = std.Io.Reader.fixed(raw);
                 authData = try AuthenticatorData.decode(&reader, a);
 
                 //var reader = std.Io.Reader.fixed(buffer[0..slen]);

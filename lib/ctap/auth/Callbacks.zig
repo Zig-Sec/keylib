@@ -4,6 +4,7 @@
 //! agnostic.
 
 const std = @import("std");
+const cbor = @import("zbor");
 const fido = @import("../../main.zig");
 const cks = @import("cks");
 const dt = fido.common.dt;
@@ -207,10 +208,35 @@ fn gen_cred_id_default(
 ) CallbackError![]const u8 {
     const uuid = @import("uuid");
 
-    const id: u128 = uuid.v7.new(io);
+    const id: u128 = uuid.v4.fromIo(io);
     const urn: [36]u8 = uuid.urn.serialize(id);
 
     return try allocator.dupe(u8, &urn);
+}
+
+// +++++++++++++++++++++++++++++++++++++++++++++++++++
+// Callback for generating a key pair
+// +++++++++++++++++++++++++++++++++++++++++++++++++++
+
+pub const GenKey = *const fn (
+    alg: cbor.cose.Algorithm,
+    allocator: std.mem.Allocator,
+    io: std.Io,
+) CallbackError!cbor.cose.Key;
+
+fn gen_key_default(
+    alg: cbor.cose.Algorithm,
+    allocator: std.mem.Allocator,
+    io: std.Io,
+) CallbackError!cbor.cose.Key {
+    return cbor.cose.Key.generate(
+        alg,
+        allocator,
+        io,
+    ) catch |e| {
+        std.log.err("failed to generate key for alg '{any}' ({any})", .{ alg, e });
+        return error.Other;
+    };
 }
 
 // +++++++++++++++++++++++++++++++++++++++++++++++++++
@@ -253,4 +279,5 @@ pub const Callbacks = struct {
     write_settings: WriteSettingsCallback,
     set_pin: ?SetPin = null,
     gen_cred_id: GenCredId = gen_cred_id_default,
+    gen_key: GenKey = gen_key_default,
 };
