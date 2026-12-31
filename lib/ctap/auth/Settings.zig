@@ -132,10 +132,8 @@ pub fn deinit(self: *const @This(), allocator: std.mem.Allocator) void {
     }
 }
 
-pub fn cborStringify(self: *const @This(), options: cbor.Options, out: *std.Io.Writer) !void {
-    _ = options;
-
-    try cbor.stringify(self.*, .{
+pub fn cborSettings() cbor.DataItem.Settings {
+    return .{
         .field_settings = &.{
             .{ .name = "versions", .field_options = .{ .alias = "1", .serialization_type = .Integer } },
             .{ .name = "extensions", .field_options = .{ .alias = "2", .serialization_type = .Integer }, .value_options = .{ .slice_serialization_type = .TextString } },
@@ -146,7 +144,7 @@ pub fn cborStringify(self: *const @This(), options: cbor.Options, out: *std.Io.W
             .{ .name = "maxCredentialCountInList", .field_options = .{ .alias = "7", .serialization_type = .Integer } },
             .{ .name = "maxCredentialIdLength", .field_options = .{ .alias = "8", .serialization_type = .Integer } },
             .{ .name = "transports", .field_options = .{ .alias = "9", .serialization_type = .Integer } },
-            .{ .name = "algorithms", .field_options = .{ .alias = "10", .serialization_type = .Integer }, .value_options = .{ .enum_serialization_type = .Integer } },
+            .{ .name = "algorithms", .field_options = .{ .alias = "10", .serialization_type = .Integer }, .value_options = .{} },
             .{ .name = "maxSerializedLargeBlobArray", .field_options = .{ .alias = "11", .serialization_type = .Integer } },
             .{ .name = "forcePINChange", .field_options = .{ .alias = "12", .serialization_type = .Integer } },
             .{ .name = "minPINLength", .field_options = .{ .alias = "13", .serialization_type = .Integer } },
@@ -159,38 +157,7 @@ pub fn cborStringify(self: *const @This(), options: cbor.Options, out: *std.Io.W
             .{ .name = "remainingDiscoverableCredentials", .field_options = .{ .alias = "20", .serialization_type = .Integer } },
             .{ .name = "vendorPrototypeConfigCommands", .field_options = .{ .alias = "21", .serialization_type = .Integer } },
         },
-        .ignore_override = true,
-    }, out);
-}
-
-pub fn cborParse(item: cbor.DataItem, options: cbor.Options) !@This() {
-    return try cbor.parse(@This(), item, .{
-        .allocator = options.allocator,
-        .ignore_override = true, // prevent infinite loops
-        .field_settings = &.{
-            .{ .name = "versions", .field_options = .{ .alias = "1", .serialization_type = .Integer } },
-            .{ .name = "extensions", .field_options = .{ .alias = "2", .serialization_type = .Integer }, .value_options = .{ .slice_serialization_type = .TextString } },
-            .{ .name = "aaguid", .field_options = .{ .alias = "3", .serialization_type = .Integer } },
-            .{ .name = "options", .field_options = .{ .alias = "4", .serialization_type = .Integer } },
-            .{ .name = "maxMsgSize", .field_options = .{ .alias = "5", .serialization_type = .Integer } },
-            .{ .name = "pinUvAuthProtocols", .field_options = .{ .alias = "6", .serialization_type = .Integer }, .value_options = .{ .enum_serialization_type = .Integer } },
-            .{ .name = "maxCredentialCountInList", .field_options = .{ .alias = "7", .serialization_type = .Integer } },
-            .{ .name = "maxCredentialIdLength", .field_options = .{ .alias = "8", .serialization_type = .Integer } },
-            .{ .name = "transports", .field_options = .{ .alias = "9", .serialization_type = .Integer } },
-            .{ .name = "algorithms", .field_options = .{ .alias = "10", .serialization_type = .Integer }, .value_options = .{ .enum_serialization_type = .Integer } },
-            .{ .name = "maxSerializedLargeBlobArray", .field_options = .{ .alias = "11", .serialization_type = .Integer } },
-            .{ .name = "forcePINChange", .field_options = .{ .alias = "12", .serialization_type = .Integer } },
-            .{ .name = "minPINLength", .field_options = .{ .alias = "13", .serialization_type = .Integer } },
-            .{ .name = "firmwareVersion", .field_options = .{ .alias = "14", .serialization_type = .Integer } },
-            .{ .name = "maxCredBlobLength", .field_options = .{ .alias = "15", .serialization_type = .Integer } },
-            .{ .name = "maxRPIDsForSetMinPINLength", .field_options = .{ .alias = "16", .serialization_type = .Integer } },
-            .{ .name = "preferredPlatformUvAttempts", .field_options = .{ .alias = "17", .serialization_type = .Integer } },
-            .{ .name = "uvModality", .field_options = .{ .alias = "18", .serialization_type = .Integer } },
-            .{ .name = "certifications", .field_options = .{ .alias = "19", .serialization_type = .Integer } },
-            .{ .name = "remainingDiscoverableCredentials", .field_options = .{ .alias = "20", .serialization_type = .Integer } },
-            .{ .name = "vendorPrototypeConfigCommands", .field_options = .{ .alias = "21", .serialization_type = .Integer } },
-        },
-    });
+    };
 }
 
 pub fn extensionSupported(self: *const @This(), ext: []const u8) bool {
@@ -249,7 +216,7 @@ pub fn to_string(self: *const @This(), out: *std.Io.Writer) !void {
     if (self.algorithms) |algorithms| {
         try out.writeAll("\nalgorithms: ");
         for (algorithms) |algorithm| {
-            try std.fmt.format(out, "{x} ", .{@intFromEnum(algorithm.alg)});
+            try std.fmt.format(out, "{x} ", .{@backingInt(algorithm.alg)});
         }
     }
 
@@ -285,7 +252,7 @@ test "authenticator info serialize 1" {
         .firmwareVersion = 328707,
     };
 
-    try cbor.stringify(info, .{}, &str.writer);
+    try cbor.DataItem.encode(&str.writer, info, .{});
 
     try std.testing.expectEqualSlices(u8, "\xab\x01\x83\x66\x55\x32\x46\x5f\x56\x32\x68\x46\x49\x44\x4f\x5f\x32\x5f\x30\x6c\x46\x49\x44\x4f\x5f\x32\x5f\x31\x5f\x50\x52\x45\x03\x50\x2f\xc0\x57\x9f\x81\x13\x47\xea\xb1\x16\xbb\x5a\x8d\xb9\x20\x2a\x04\xa6\x62\x72\x6b\xf5\x62\x75\x70\xf5\x64\x70\x6c\x61\x74\xf4\x69\x63\x6c\x69\x65\x6e\x74\x50\x69\x6e\xf5\x70\x6d\x61\x6b\x65\x43\x72\x65\x64\x55\x76\x4e\x6f\x74\x52\x71\x64\xf4\x78\x1e\x6e\x6f\x4d\x63\x47\x61\x50\x65\x72\x6d\x69\x73\x73\x69\x6f\x6e\x73\x57\x69\x74\x68\x43\x6c\x69\x65\x6e\x74\x50\x69\x6e\xf4\x05\x19\x04\xb0\x06\x82\x02\x01\x07\x08\x08\x18\x80\x09\x82\x63\x6e\x66\x63\x63\x75\x73\x62\x0a\x82\xa2\x63\x61\x6c\x67\x26\x64\x74\x79\x70\x65\x6a\x70\x75\x62\x6c\x69\x63\x2d\x6b\x65\x79\xa2\x63\x61\x6c\x67\x27\x64\x74\x79\x70\x65\x6a\x70\x75\x62\x6c\x69\x63\x2d\x6b\x65\x79\x0d\x04\x0e\x1a\x00\x05\x04\x03", str.written());
 }

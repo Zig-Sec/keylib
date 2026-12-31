@@ -2,11 +2,11 @@
     .name = .keylib,
     .version = "0.11.0",
     .fingerprint = 0xc25aabcf9323b699,
-    .minimum_zig_version = "0.17.0",
+    .minimum_zig_version = "0.17.1",
     .dependencies = .{
         .zbor = .{
-            .url = "https://codeberg.org/r4gus/zbor/archive/0.23.0.tar.gz",
-            .hash = "zbor-0.23.0-kr-CoKE1BACmAxW7UOhhNNMekDYMNGsoyKai6zpoSjmO",
+            .url = "https://codeberg.org/r4gus/zbor/archive/0.24.0.tar.gz",
+            .hash = "zbor-0.24.0-kr-CoImhBgDs0OzFjigsbscAt2109bv_ZFxc6pvCOiqv",
         },
         .hidapi = .{
             .url = "git+https://codeberg.org/r4gus/hidapi#92cd9c9dfd37bfd94d87095d31483cab30d9dcfbfdd461e19be9611795b16a32",

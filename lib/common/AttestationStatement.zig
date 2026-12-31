@@ -23,6 +23,14 @@ pub const AttestationStatement = union(fido.common.AttestationStatementFormatIde
         // each encoded in X.509 format. The attestation certificate attestnCert MUST be
         // the first element in the array.
         x5c: ?[]const []const u8 = null,
+
+        pub fn cborSettings() cbor.DataItem.Settings {
+            return .{
+                .field_settings = &.{
+                    .{ .name = "alg", .value_options = .{ .enum_serialization_type = .Integer } },
+                },
+            };
+        }
     },
     tpm: struct {}, // TODO: implement
     @"android-key": struct {}, // TODO: implement
@@ -47,25 +55,5 @@ pub const AttestationStatement = union(fido.common.AttestationStatementFormatIde
             },
             else => {},
         }
-    }
-
-    pub fn cborStringify(self: *const @This(), options: cbor.Options, out: *std.Io.Writer) !void {
-        return cbor.stringify(self, .{
-            .allocator = options.allocator,
-            .ignore_override = true,
-            .field_settings = &.{
-                .{ .name = "alg", .value_options = .{ .enum_serialization_type = .Integer } },
-            },
-        }, out);
-    }
-
-    pub fn cborParse(item: cbor.DataItem, options: cbor.Options) !@This() {
-        return try cbor.parse(@This(), item, .{
-            .allocator = options.allocator,
-            .ignore_override = true, // prevent infinite loops
-            .field_settings = &.{
-                .{ .name = "alg", .value_options = .{ .enum_serialization_type = .Integer } },
-            },
-        });
     }
 };

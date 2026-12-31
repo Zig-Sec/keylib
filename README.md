@@ -1,19 +1,17 @@
 # keylib
 
-| <a href="https://liberapay.com/r4gus/donate"><img alt="Donate using Liberapay" src="https://liberapay.com/assets/widgets/donate.svg"></a> | [![](https://img.shields.io/static/v1?label=Sponsor&message=%E2%9D%A4&logo=GitHub&color=%23fe8e86)](https://github.com/sponsors/r4gus) | [![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/I2I72PG94) |
-|:---:|:---:|:---:|
-
 FIDO2 compatible *authenticator* and *client* library written in [Zig](https://ziglang.org/).
 
 This package can serve two purposes:
 
 1. Create FIDO2/ Passkey compatible authenticators:
-    - Examples 
+    - Example: you can find a working authenticator example for Linux in `examples/authenticator.zig`.
+    - Authenticators built with keylib
         - [PassKeeZ](https://codeberg.org/r4gus/PassKeeZ) - A FIDO/ Passkey compatible Authenticator for Linux
         - [PassKeeZero](https://codeberg.org/r4gus/PassKeeZ-Zero) - Turn your Raspberry Pi Zero 2 W into a FIDO2 security key
     - Test the example using one of the following test sites:
         - [passkey.org](https://passkey.org)
-        - [webauthn.io](https://webauthn.io/)
+        - [webauthn.io](https://webauthn.io/ - supports ML-DSA 44/65/87 for account creation
         - [passkeys.io](https://www.passkeys.io/)
         - [Corbado PRF (hmac-secret) test site](https://webauthn-passkeys-prf-demo.explore.corbado.com)
     - but you can also use the library on embedded devices, e.g. to create your own security key (similar to YubiKey, SoloKey, ...)
@@ -130,11 +128,10 @@ Yes, there are:
 
 1. The two FIDO2 subprotocols (CTAP2 and WebAuthn) are way more difficult to implement, compared to password authentication. 
 2. There are more points of failure because you have three parties that are involved in the authentication process (authenticator, client, relying party).
-3. Currently not all browsers support the CTAP2 protocol well (especially on Linux).
-4. There is no way to verify that a client is trustworthy:
+3. There is no way to verify that a client is trustworthy:
     * Rogue clients may communicate with a authenticator without your consent
     * Clients may display wrong information
-5. The 4th layer introduced for Android, IOS, and Windows to connect authenticators and clients internally could be used as a man in the middle.
+4. The 4th layer introduced for Android, IOS, and Windows to connect authenticators and clients internally could be used as a man in the middle.
 
 </details>
 

@@ -167,7 +167,7 @@ pub fn main(init: std.process.Init) !void {
             .rpId = origin,
             .crossOrigin = false,
             .allowList = if (credId) |id| &.{.{
-                .id = (try client.ABS128B.fromSlice(id)).?,
+                .id = try allocator.dupe(u8, id),
                 .type = .@"public-key",
             }} else null,
         },

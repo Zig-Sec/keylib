@@ -11,7 +11,7 @@ const EcdhP256 = fido.ctap.crypto.dh.EcdhP256;
 const Sha256 = std.crypto.hash.sha2.Sha256;
 
 /// The relying party id
-rp_id: ?dt.ABS128T = null,
+rp_id: ?[]const u8 = null,
 /// The permissions set for the given pin token (if set).
 permissions: u32 = 0,
 /// The pin token is in use
@@ -41,6 +41,7 @@ authenticator_key_agreement_key: ?fido.ctap.crypto.dh.EcdhP256.KeyPair = null,
 pin_token: [32]u8 = undefined,
 
 io: std.Io,
+allocator: std.mem.Allocator,
 
 version: fido.ctap.pinuv.common.PinProtocol,
 // ++++++++++++++++++++++++++++++++++++++++
@@ -48,23 +49,57 @@ version: fido.ctap.pinuv.common.PinProtocol,
 // ++++++++++++++++++++++++++++++++++++++++
 
 /// Key derivation function to be used by ECDH
-kdf: *const fn (z: [32]u8) dt.ABS64B,
+kdf: *const fn (z: [32]u8) KdfValue,
 encrypt: *const fn (self: *const @This(), key: []const u8, out: []u8, demPlaintext: []const u8) void,
 decrypt: *const fn (key: []const u8, out: []u8, demCiphertext: []const u8) void,
-authenticate: *const fn (key: []u8, message: []const u8) dt.ABS32B,
+authenticate: *const fn (key: []u8, message: []const u8) AuthenticateValue,
 verify: *const fn (key: []const u8, message: []const u8, signature: []const u8) bool,
+
+pub const KdfValue = union(enum) {
+    v1: [32]u8,
+    v2: [64]u8,
+
+    pub fn get(self: *const @This(), allocator: std.mem.Allocator) ![]const u8 {
+        return switch (self.*) {
+            .v1 => |val| try allocator.dupe(u8, val[0..]),
+            .v2 => |val| try allocator.dupe(u8, val[0..]),
+        };
+    }
+};
+
+pub const AuthenticateValue = union(enum) {
+    v1: [16]u8,
+    v2: [32]u8,
+
+    pub fn get(self: *const @This(), allocator: std.mem.Allocator) ![]const u8 {
+        return switch (self.*) {
+            .v1 => |val| try allocator.dupe(u8, val[0..]),
+            .v2 => |val| try allocator.dupe(u8, val[0..]),
+        };
+    }
+};
+
+pub fn deinit(self: *@This(), allocator: std.mem.Allocator) void {
+    if (self.rp_id) |id| allocator.free(id);
+    self.rp_id = null;
+}
 
 /// Associate the given relying party id with the pinUvAuthToken
 /// as permission RP ID
 pub fn setRpId(self: *@This(), id: []const u8) !void {
-    self.rp_id = (try dt.ABS128T.fromSlice(id)).?;
+    if (self.rp_id) |id_| {
+        self.allocator.free(id_);
+        self.rp_id = null;
+    }
+    self.rp_id = try self.allocator.dupe(u8, id);
 }
 
 /// Create a new pinUvAuth token version 1 object
-pub fn v1(io: std.Io) @This() {
+pub fn v1(io: std.Io, allocator: std.mem.Allocator) @This() {
     return @This(){
         .version = .V1,
         .io = io,
+        .allocator = allocator,
         .kdf = kdf_v1,
         .encrypt = encrypt_v1,
         .decrypt = decrypt_v1,
@@ -74,10 +109,11 @@ pub fn v1(io: std.Io) @This() {
 }
 
 /// Create a new pinUvAuth token version 2 object
-pub fn v2(io: std.Io) @This() {
+pub fn v2(io: std.Io, allocator: std.mem.Allocator) @This() {
     return @This(){
         .version = .V2,
         .io = io,
+        .allocator = allocator,
         .kdf = kdf_v2,
         .encrypt = encrypt_v2,
         .decrypt = decrypt_v2,
@@ -180,7 +216,11 @@ pub fn beginUsingPinUvAuthToken(self: *@This(), user_is_present: bool, start: st
 }
 
 /// Observes the pinUvAuthToken usage timer and takes appropriate action.
-pub fn pinUvAuthTokenUsageTimerObserver(self: *@This(), ts: std.Io.Timestamp) void {
+pub fn pinUvAuthTokenUsageTimerObserver(
+    self: *@This(),
+    ts: std.Io.Timestamp,
+    allocator: std.mem.Allocator,
+) void {
     if (self.usage_timer == null) return;
     const delta = self.usage_timer.?.durationTo(ts);
     const dms = delta.toMilliseconds();
@@ -193,7 +233,7 @@ pub fn pinUvAuthTokenUsageTimerObserver(self: *@This(), ts: std.Io.Timestamp) vo
     // If the initial usage time limit is reached without the platform using the pinUvAuthToken
     // in an authenticator operation then call stopUsingPinUvAuthToken(), and terminate these steps.
     if ((dms > self.initial_usage_time_limit and !self.used) or dms > self.max_usage_time_period) {
-        self.stopUsingPinUvAuthToken();
+        self.stopUsingPinUvAuthToken(allocator);
         return;
     }
 }
@@ -212,7 +252,10 @@ pub fn clearUserVerifiedFlag(self: *@This()) void {
     self.user_verified = false;
 }
 
-pub fn stopUsingPinUvAuthToken(self: *@This()) void {
+pub fn stopUsingPinUvAuthToken(self: *@This(), allocator: std.mem.Allocator) void {
+    if (self.rp_id) |rp| {
+        allocator.free(rp);
+    }
     self.rp_id = null;
     self.permissions = 0;
     self.in_use = false;
@@ -269,11 +312,11 @@ pub fn getUserPresentFlagValue(self: *const @This()) bool {
     return self.in_use and self.user_present;
 }
 
-// decapsulate
+/// decapsulate
 pub fn ecdh(
     self: *const @This(),
     peer_cose_key: cose.Key,
-) !dt.ABS64B {
+) !KdfValue {
     if (peer_cose_key.x == null or peer_cose_key.x.?.len != 32) return error.MissingXCoord;
     if (peer_cose_key.y == null or peer_cose_key.y.?.len != 32) return error.MissingYCoord;
 
@@ -293,7 +336,10 @@ pub fn verify_token(
     message: []const u8,
     signature: []const u8,
 ) bool {
-    if (!self.in_use) return false;
+    if (!self.in_use) {
+        std.log.err("verify_token: not in use", .{});
+        return false;
+    }
     return self.verify(&self.pin_token, message, signature);
 }
 
@@ -302,10 +348,11 @@ pub fn verify_token(
 // ++++++++++++++++++++++++++++++++++++
 
 /// Calculates SHA256(z)
-pub fn kdf_v1(z: [32]u8) dt.ABS64B {
-    var shared = dt.ABS64B{};
-    Sha256.hash(&z, shared.buffer[0..32], .{});
-    shared.len = 32;
+pub fn kdf_v1(z: [32]u8) KdfValue {
+    var shared = KdfValue{
+        .v1 = undefined,
+    };
+    Sha256.hash(&z, shared.v1[0..32], .{});
     return shared;
 }
 
@@ -354,10 +401,13 @@ pub fn decrypt_v1(
 pub fn authenticate_v1(
     key: []const u8,
     message: []const u8,
-) dt.ABS32B {
+) AuthenticateValue {
     var buffer: [32]u8 = undefined;
     Hmac.create(buffer[0..32], message, key);
-    return (dt.ABS32B.fromSlice(buffer[0..16]) catch unreachable).?;
+
+    return AuthenticateValue{
+        .v1 = buffer[0..16].*,
+    };
 }
 
 pub fn verify_v1(
@@ -366,21 +416,29 @@ pub fn verify_v1(
     signature: []const u8,
 ) bool {
     const signature2 = authenticate_v1(key[0..32], message);
-    return std.mem.eql(u8, signature2.get(), signature[0..]);
+    const r = std.mem.eql(u8, signature2.v1[0..], signature[0..]);
+
+    if (!r) {
+        //std.log.err("verify_v1: failed", .{});
+        std.log.debug("expected: '{x}' got: '{x}'", .{ signature2.v1[0..], signature[0..] });
+    }
+
+    return r;
 }
 
 // ++++++++++++++++++++++++++++++++++++
 // Version 2
 // ++++++++++++++++++++++++++++++++++++
 
-pub fn kdf_v2(z: [32]u8) dt.ABS64B {
-    var shared = dt.ABS64B{};
+pub fn kdf_v2(z: [32]u8) KdfValue {
+    var shared = KdfValue{
+        .v2 = undefined,
+    };
     const salt: [32]u8 = .{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 
     const prk = Hkdf.extract(salt[0..], z[0..]);
-    Hkdf.expand(shared.buffer[0..32], "CTAP2 HMAC key", prk);
-    Hkdf.expand(shared.buffer[32..64], "CTAP2 AES key", prk);
-    shared.len = 64;
+    Hkdf.expand(shared.v2[0..32], "CTAP2 HMAC key", prk);
+    Hkdf.expand(shared.v2[32..64], "CTAP2 AES key", prk);
 
     return shared;
 }
@@ -462,10 +520,11 @@ pub fn decrypt_v2(
 pub fn authenticate_v2(
     key: []const u8,
     message: []const u8,
-) dt.ABS32B {
-    var signature = dt.ABS32B{};
-    Hmac.create(signature.buffer[0..32], message, key[0..32]);
-    signature.len = 32;
+) AuthenticateValue {
+    var signature = AuthenticateValue{
+        .v2 = undefined,
+    };
+    Hmac.create(signature.v2[0..32], message, key[0..32]);
     return signature;
 }
 
@@ -477,7 +536,14 @@ pub fn verify_v2(
     signature: []const u8,
 ) bool {
     const signature2 = authenticate_v2(key[0..32], message);
-    return std.mem.eql(u8, signature2.get(), signature[0..]);
+    const r = std.mem.eql(u8, signature2.v2[0..], signature[0..]);
+
+    if (!r) {
+        //std.log.err("verify_v2: failed", .{});
+        std.log.debug("expected: '{x}' got: '{x}'", .{ signature2.v2[0..], signature[0..] });
+    }
+
+    return r;
 }
 
 test "aes cbc encryption 1" {
@@ -526,7 +592,7 @@ test "authenticate 1" {
     const key = "\x0f\x76\xf0\x61\xf9\x88\x24\x0d\x19\xe5\x2e\x63\x8b\xdd\x12\x1e\x30\x1d\x03\xf0\x68\xae\xc1\xc3\x19\xd4\x76\x46\x6f\xff\xd0\x0e";
     const out = authenticate_v2(key, "ctap2fido2webauthn");
 
-    try std.testing.expectEqualSlices(u8, "\xeb\xdc\x72\xe5\xf1\x78\xfd\x08\x3f\x11\xfa\x37\x75\x54\x6c\x60\x4d\x00\x02\x9d\x44\x5c\x4e\xd2\xd5\xbf\x08\x4e\x4c\xe8\x45\x7c", out.get());
+    try std.testing.expectEqualSlices(u8, "\xeb\xdc\x72\xe5\xf1\x78\xfd\x08\x3f\x11\xfa\x37\x75\x54\x6c\x60\x4d\x00\x02\x9d\x44\x5c\x4e\xd2\xd5\xbf\x08\x4e\x4c\xe8\x45\x7c", out.v2[0..]);
 }
 
 test "verify 1" {

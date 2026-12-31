@@ -60,7 +60,8 @@ pub fn main(init: std.process.Init) !void {
         return;
     };
 
-    const di = cbor.DataItem.new(assertion_object) catch |e| {
+    var di_reader = std.Io.Reader.fixed(assertion_object);
+    const di = cbor.DataItem.new(&di_reader) catch |e| {
         try stderr.print("malformed CBOR data item '{x}' ({any})", .{
             assertion_object,
             e,
@@ -68,9 +69,8 @@ pub fn main(init: std.process.Init) !void {
         try stderr.flush();
         return;
     };
-    const decoded_assertion_object = cbor.parse(
+    const decoded_assertion_object = di.decode(
         client.GetAssertionResponse,
-        di,
         .{ .allocator = allocator },
     ) catch |e| {
         try stderr.print("unable to parse assertion object ({any})", .{e});
@@ -82,7 +82,8 @@ pub fn main(init: std.process.Init) !void {
     try stdout.print("authData: {x}", .{decoded_assertion_object.authData});
 
     var reader = std.Io.Reader.fixed(decoded_assertion_object.authData);
-    const ad = client.AuthenticatorData.decode(&reader);
+    const ad = try client.AuthenticatorData.decode(&reader, allocator);
+    defer ad.deinit(allocator);
 
     try stdout.print("{any}", .{ad});
 

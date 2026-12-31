@@ -27,11 +27,11 @@ fn validate(
     // SUB_COMMAND || CBOR(SUB_COMMAND_PARAMS is validated)
     var arr = std.Io.Writer.Allocating.init(auth.allocator);
     defer arr.deinit();
-    arr.writer.writeByte(@intFromEnum(cmReq.subCommand)) catch {
+    arr.writer.writeByte(@backingInt(cmReq.subCommand)) catch {
         return fido.ctap.StatusCodes.ctap1_err_other;
     };
     if (cmReq.subCommandParams) |params| {
-        cbor.stringify(params, .{}, &arr.writer) catch {
+        cbor.DataItem.encode(&arr.writer, params, .{}) catch {
             return fido.ctap.StatusCodes.ctap1_err_other;
         };
     }
@@ -150,9 +150,14 @@ pub fn authenticatorCredentialManagement(
     out: anytype,
     command: []const u8,
 ) !fido.ctap.StatusCodes {
-    const cmReq = cbor.parse(
+    var reader = std.Io.Reader.fixed(command[1..]);
+    var di = cbor.DataItem.new(&reader) catch |e| {
+        std.log.err("authenticatorCredentialManagement: unable to decode cbor ({any})", .{e});
+        return fido.ctap.StatusCodes.ctap1_err_other;
+    };
+
+    const cmReq = di.decode(
         fido.ctap.request.CredentialManagement,
-        try cbor.DataItem.new(command[1..]),
         .{
             .allocator = auth.allocator,
         },
@@ -470,6 +475,6 @@ pub fn authenticatorCredentialManagement(
         },
     }
 
-    try cbor.stringify(cmResp, .{}, out);
+    try cbor.DataItem.encode(out, cmResp, .{});
     return fido.ctap.StatusCodes.ctap1_err_success;
 }

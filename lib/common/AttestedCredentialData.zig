@@ -12,9 +12,9 @@ aaguid: [16]u8,
 /// Byte length L of Credential ID, 16-bit unsigned big-endian integer
 credential_length: u16,
 /// Credential ID
-credential_id: dt.ABS64B,
+credential_id: []const u8,
 /// The credential public key encoded in COSE_Key format
-credential_public_key: dt.ABS256B,
+credential_public_key: []const u8,
 
 /// Encode the given AttestedCredentialData for usage with the AuthenticatorData struct
 pub fn encode(self: *const @This(), out: *std.Io.Writer) !void {
@@ -22,21 +22,27 @@ pub fn encode(self: *const @This(), out: *std.Io.Writer) !void {
     // length is encoded in big-endian format
     try out.writeByte(@as(u8, @intCast(self.credential_length >> 8)));
     try out.writeByte(@as(u8, @intCast(self.credential_length & 0xff)));
-    try out.writeAll(self.credential_id.get());
-    try out.writeAll(self.credential_public_key.get());
+    try out.writeAll(self.credential_id);
+    try out.writeAll(self.credential_public_key);
 }
 
 pub fn new(
     aaguid: [16]u8,
     credential_id: []const u8,
     credential_public_key: []const u8,
+    allocator: std.mem.Allocator,
 ) !@This() {
     return .{
         .aaguid = aaguid,
         .credential_length = @as(u16, @intCast(credential_id.len)),
-        .credential_id = (try dt.ABS64B.fromSlice(credential_id)).?,
-        .credential_public_key = (try dt.ABS256B.fromSlice(credential_public_key)).?,
+        .credential_id = try allocator.dupe(u8, credential_id),
+        .credential_public_key = try allocator.dupe(u8, credential_public_key),
     };
+}
+
+pub fn deinit(self: *const @This(), allocator: std.mem.Allocator) void {
+    allocator.free(self.credential_id);
+    allocator.free(self.credential_public_key);
 }
 
 test "attestation credential data" {
@@ -48,13 +54,15 @@ test "attestation credential data" {
     defer k.deinit(allocator);
     var serialized_cred = std.Io.Writer.Allocating.init(allocator);
     defer serialized_cred.deinit();
-    try cbor.stringify(&k, .{ .enum_serialization_type = .Integer }, &serialized_cred.writer);
+    try cbor.DataItem.encode(&serialized_cred.writer, &k, .{ .enum_serialization_type = .Integer });
 
     const acd = try new(
         .{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
         &.{ 0xb3, 0xf8, 0xcd, 0xb1, 0x80, 0x20, 0x91, 0x76, 0xfa, 0x20, 0x1a, 0x51, 0x6d, 0x1b, 0x42, 0xf8, 0x02, 0xa8, 0x0d, 0xaf, 0x48, 0xd0, 0x37, 0x88, 0x21, 0xa6, 0xfb, 0xdd, 0x52, 0xde, 0x16, 0xb7, 0xef, 0xf6, 0x22, 0x25, 0x72, 0x43, 0x8d, 0xe5, 0x85, 0x7e, 0x70, 0xf9, 0xef, 0x05, 0x80, 0xe9, 0x37, 0xe3, 0x00, 0xae, 0xd0, 0xdf, 0xf1, 0x3f, 0xb6, 0xa3, 0x3e, 0xc3, 0x8b, 0x81, 0xca, 0xd0 },
         serialized_cred.written(),
+        allocator,
     );
+    defer acd.deinit(allocator);
 
     const w = &a.writer;
     try acd.encode(w);

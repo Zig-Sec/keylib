@@ -15,6 +15,7 @@ const Settings = fido.ctap.authenticator.Settings;
 const PinUvAuth = fido.ctap.pinuv.PinUvAuth;
 const AttestationType = fido.common.AttestationType;
 const PublicKeyCredentialParameters = fido.common.PublicKeyCredentialParameters;
+const PublicKeyCredentialDescriptor = fido.common.PublicKeyCredentialDescriptor;
 
 const Response = fido.ctap.authenticator.Response;
 const StatusCodes = fido.ctap.StatusCodes;
@@ -78,9 +79,17 @@ pub const Auth = struct {
         total: usize,
         up: bool,
         uv: bool,
-        allowList: ?dt.ABSPublicKeyCredentialDescriptor = null,
-        rpId: dt.ABS128T,
+        allowList: ?[]const PublicKeyCredentialDescriptor = null,
+        rpId: []const u8,
         cdh: ClientDataHash,
+
+        pub fn deinit(self: *const @This(), allocator: std.mem.Allocator) void {
+            allocator.free(self.rpId);
+            if (self.allowList) |al| {
+                for (al) |elem| elem.deinit(allocator);
+                allocator.free(al);
+            }
+        }
     } = null,
 
     /// Define if credentials created during makeCredential may be backed up (BE = 1).
@@ -159,28 +168,30 @@ pub const Auth = struct {
         out: *[fido.ctap.transports.ctaphid.authenticator.MAX_DATA_SIZE]u8,
         request: []const u8,
     ) []const u8 {
-        var buffer: [fido.ctap.transports.ctaphid.authenticator.MAX_DATA_SIZE]u8 = undefined;
-        var fba = std.heap.FixedBufferAllocator.init(&buffer);
-        const allocator = fba.allocator();
-        // Buffer for the response message
-        var res = std.Io.Writer.Allocating.init(allocator);
-        var response = &res.writer;
+        // Encode the response directly into `out`. An allocating writer would
+        // over-allocate while growing and fail well before `out` is full.
+        var res = std.Io.Writer.fixed(out);
+        const response = &res;
+
         response.writeByte(0x00) catch {
             std.log.err("Auth.handle: unable to initialize response", .{});
-            out[0] = @intFromEnum(StatusCodes.ctap1_err_other);
+            out[0] = @backingInt(StatusCodes.ctap1_err_other);
             return out[0..1];
         };
 
         // Decode the command of the given message
         if (request.len < 1) {
-            out[0] = @intFromEnum(StatusCodes.ctap1_err_invalid_length);
+            out[0] = @backingInt(StatusCodes.ctap1_err_invalid_length);
             return out[0..1];
         }
         const cmd = request[0];
 
         // Updates (and possibly invalidates) an existing pinUvAuth token. This has to
         // be done before handling any request.
-        self.token.pinUvAuthTokenUsageTimerObserver(std.Io.Timestamp.now(self.io, .real));
+        self.token.pinUvAuthTokenUsageTimerObserver(
+            std.Io.Timestamp.now(self.io, .real),
+            self.allocator,
+        );
 
         if (request.len > 1) {
             std.log.debug("request({d}): {x}", .{ cmd, request[1..] });
@@ -196,7 +207,7 @@ pub const Auth = struct {
                     response,
                 );
 
-                out[0] = @intFromEnum(status);
+                out[0] = @backingInt(status);
                 if (status != .ctap1_err_success) {
                     return out[0..1];
                 }
@@ -205,13 +216,12 @@ pub const Auth = struct {
             }
         } else {
             std.log.err("invalid command: {d}", .{cmd});
-            out[0] = @intFromEnum(StatusCodes.ctap2_err_not_allowed);
+            out[0] = @backingInt(StatusCodes.ctap2_err_not_allowed);
             return out[0..1];
         }
 
-        std.log.debug("response({d}): {x}", .{ cmd, res.written() });
-        @memcpy(out[0..res.written().len], res.written());
-        return out[0..res.written().len];
+        std.log.debug("response({d}): {x}", .{ cmd, res.buffered() });
+        return res.buffered();
     }
 
     /// Given a set of credential parameters, select the first algorithm that is also supported by the authenticator.
@@ -267,4 +277,119 @@ pub const Auth = struct {
     pub fn noMcGaPermissionsWithClientPin(self: *@This()) bool {
         return self.settings.options.noMcGaPermissionsWithClientPin;
     }
+
+    pub fn deinit(self: *@This()) void {
+        self.token.deinit(self.allocator);
+
+        if (self.getAssertion) |ga| {
+            ga.deinit(self.allocator);
+        }
+    }
 };
+
+test "makeCredential response fits into the CTAPHID buffer" {
+    // Regression test: the response used to be encoded using an allocating
+    // writer backed by a fixed buffer. While growing, the writer requested more
+    // memory than available, i.e. large responses (e.g. ML-DSA-65) failed with
+    // error.WriteFailed even though they fit into a CTAPHID message.
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    const S = struct {
+        fn up(_: []const u8, _: ?fido.common.User, _: ?fido.common.RelyingParty, _: Allocator, _: std.Io) fido.ctap.authenticator.callbacks.UpResult {
+            return .Accepted;
+        }
+
+        fn uv(_: []const u8, _: ?fido.common.User, _: ?fido.common.RelyingParty, _: ?[]const u8, _: Allocator, _: std.Io) fido.ctap.authenticator.callbacks.UvResult {
+            return .Accepted;
+        }
+
+        fn readFirst(_: ?[]const u8, _: ?[]const u8, _: ?[32]u8, _: Allocator, _: std.Io) fido.ctap.authenticator.callbacks.CallbackError!fido.ctap.authenticator.Credential {
+            return error.DoesNotExist;
+        }
+
+        fn readNext(_: Allocator, _: std.Io) fido.ctap.authenticator.callbacks.CallbackError!fido.ctap.authenticator.Credential {
+            return error.DoesNotExist;
+        }
+
+        fn write(_: fido.ctap.authenticator.Credential, _: Allocator, _: std.Io) fido.ctap.authenticator.callbacks.CallbackError!void {}
+
+        fn delete(_: []const u8, _: Allocator, _: std.Io) fido.ctap.authenticator.callbacks.CallbackError!void {}
+
+        fn readSettings(_: Allocator, _: std.Io) fido.ctap.authenticator.Meta {
+            return .{};
+        }
+
+        fn writeSettings(_: fido.ctap.authenticator.Meta, _: Allocator, _: std.Io) void {}
+    };
+
+    const cases = [_]struct {
+        alg: cbor.cose.Algorithm,
+        // The CBOR encoded COSE algorithm identifier
+        id: []const u8,
+        // Raw public key + signature size, i.e. a lower bound for the response
+        min_len: usize,
+    }{
+        .{ .alg = .Es256, .id = "\x26", .min_len = 64 + 64 },
+        .{ .alg = .@"ML-DSA-44", .id = "\x38\x2f", .min_len = 1312 + 2420 },
+        .{ .alg = .@"ML-DSA-65", .id = "\x38\x30", .min_len = 1952 + 3309 },
+    };
+
+    for (cases) |case| {
+        errdefer std.debug.print("failed for algorithm {any}\n", .{case.alg});
+
+        var auth = Auth{
+            .callbacks = .{
+                .up = S.up,
+                .uv = S.uv,
+                .read_first = S.readFirst,
+                .read_next = S.readNext,
+                .write = S.write,
+                .delete = S.delete,
+                .read_settings = S.readSettings,
+                .write_settings = S.writeSettings,
+            },
+            .settings = .{
+                .versions = &.{.FIDO_2_1},
+                .extensions = &.{"credProtect"},
+                .aaguid = @splat(0),
+                .options = .{ .rk = true, .uv = true, .pinUvAuthToken = true },
+                .pinUvAuthProtocols = &.{.V2},
+                .transports = &.{.usb},
+                .algorithms = &.{.{ .alg = case.alg }},
+                .firmwareVersion = 1,
+                .remainingDiscoverableCredentials = 100,
+            },
+            .token = PinUvAuth.v2(io, allocator),
+            .io = io,
+            .allocator = allocator,
+        };
+        defer auth.deinit();
+        try auth.init();
+
+        // {
+        //   1: h'0000...', 2: {"id": "example.com"},
+        //   3: {"id": h'01', "name": "bob", "displayName": "bob"},
+        //   4: [{"alg": <id>, "type": "public-key"}], 7: {"uv": true}
+        // }
+        const zeros: [32]u8 = @splat(0);
+        const request = try std.mem.concat(allocator, u8, &.{
+            "\x01\xa5",
+            "\x01\x58\x20",
+            &zeros,
+            "\x02\xa1\x62id\x6bexample.com",
+            "\x03\xa3\x62id\x41\x01\x64name\x63bob\x6bdisplayName\x63bob",
+            "\x04\x81\xa2\x63alg",
+            case.id,
+            "\x64type\x6apublic-key",
+            "\x07\xa1\x62uv\xf5",
+        });
+        defer allocator.free(request);
+
+        var out: [fido.ctap.transports.ctaphid.authenticator.MAX_DATA_SIZE]u8 = undefined;
+        const response = auth.handle(&out, request);
+
+        try std.testing.expectEqual(@backingInt(StatusCodes.ctap1_err_success), response[0]);
+        try std.testing.expect(response.len > case.min_len);
+    }
+}

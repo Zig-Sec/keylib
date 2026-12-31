@@ -324,8 +324,9 @@ pub const CtapHid = struct {
                 .init => {
                     if (isBroadcast(self.busy.?)) {
                         const channel = self.allocateChannelId() catch {
-                            self.deinit();
-                            return null;
+                            // Don't deinit here: the handler stays in use and
+                            // the owner calls deinit() later.
+                            return self.@"error"(ErrorCodes.other);
                         };
 
                         // If sent on the broadcast CID, it requests the device to allocate a

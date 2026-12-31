@@ -21,11 +21,11 @@ rp: RelyingParty,
 /// PublicKeyCredentialUserEntity
 user: User,
 /// A sequence of CBOR maps
-pubKeyCredParams: dt.ABSPublicKeyCredentialParameters,
+pubKeyCredParams: []const PublicKeyCredentialParameters,
 /// excludeList: A sequence of PublicKeyCredentialDescriptor structures.
 /// The authenticator returns an error if the authenticator already contains
 /// one of the credentials enumerated in this sequence.
-excludeList: ?dt.ABSPublicKeyCredentialDescriptor = null,
+excludeList: ?[]const PublicKeyCredentialDescriptor = null,
 extensions: ?fido.ctap.extensions.Extensions = null,
 /// authenticator options: Parameters to influence authenticator operation.
 options: ?AuthenticatorOptions = null,
@@ -36,24 +36,18 @@ pinUvAuthProtocol: ?PinProtocol = null,
 enterpriseAttestation: ?u64 = null,
 
 pub fn deinit(self: *const @This(), allocator: std.mem.Allocator) void {
-    if (self.extensions) |exts| {
-        if (exts.@"hmac-secret") |hms| {
-            switch (hms) {
-                .get => |hms_get| {
-                    hms_get.keyAgreement.deinit(allocator);
-                },
-                else => {},
-            }
-        }
+    self.rp.deinit(allocator);
+    self.user.deinit(allocator);
 
-        if (exts.@"hmac-secret-mc") |hms| {
-            switch (hms) {
-                .get => |hms_get| {
-                    hms_get.keyAgreement.deinit(allocator);
-                },
-                else => {},
-            }
-        }
+    allocator.free(self.pubKeyCredParams);
+
+    if (self.excludeList) |excl| {
+        for (excl) |elem| elem.deinit(allocator);
+        allocator.free(excl);
+    }
+
+    if (self.extensions) |exts| {
+        exts.deinit(allocator);
     }
 }
 
@@ -70,10 +64,8 @@ pub fn requestsUp(self: *const @This()) bool {
     return if (self.options != null and self.options.?.up != null) self.options.?.up.? else true;
 }
 
-pub fn cborStringify(self: *const @This(), options: cbor.Options, out: *std.Io.Writer) !void {
-    return cbor.stringify(self, .{
-        .allocator = options.allocator,
-        .ignore_override = true,
+pub fn cborSettings() cbor.DataItem.Settings {
+    return .{
         .field_settings = &.{
             .{ .name = "clientDataHash", .field_options = .{ .alias = "1", .serialization_type = .Integer } },
             .{ .name = "rp", .field_options = .{ .alias = "2", .serialization_type = .Integer } },
@@ -86,43 +78,30 @@ pub fn cborStringify(self: *const @This(), options: cbor.Options, out: *std.Io.W
             .{ .name = "pinUvAuthProtocol", .field_options = .{ .alias = "9", .serialization_type = .Integer }, .value_options = .{ .enum_serialization_type = .Integer } },
             .{ .name = "enterpriseAttestation", .field_options = .{ .alias = "10", .serialization_type = .Integer } },
         },
-    }, out);
-}
-
-pub fn cborParse(item: cbor.DataItem, options: cbor.Options) !@This() {
-    return try cbor.parse(@This(), item, .{
-        .allocator = options.allocator,
-        .ignore_override = true, // prevent infinite loops
-        .field_settings = &.{
-            .{ .name = "clientDataHash", .field_options = .{ .alias = "1", .serialization_type = .Integer } },
-            .{ .name = "rp", .field_options = .{ .alias = "2", .serialization_type = .Integer } },
-            .{ .name = "user", .field_options = .{ .alias = "3", .serialization_type = .Integer } },
-            .{ .name = "pubKeyCredParams", .field_options = .{ .alias = "4", .serialization_type = .Integer } },
-            .{ .name = "excludeList", .field_options = .{ .alias = "5", .serialization_type = .Integer } },
-            .{ .name = "extensions", .field_options = .{ .alias = "6", .serialization_type = .Integer } },
-            .{ .name = "options", .field_options = .{ .alias = "7", .serialization_type = .Integer } },
-            .{ .name = "pinUvAuthParam", .field_options = .{ .alias = "8", .serialization_type = .Integer } },
-            .{ .name = "pinUvAuthProtocol", .field_options = .{ .alias = "9", .serialization_type = .Integer }, .value_options = .{ .enum_serialization_type = .Integer } },
-            .{ .name = "enterpriseAttestation", .field_options = .{ .alias = "10", .serialization_type = .Integer } },
-        },
-    });
+    };
 }
 
 test "make credential parse 1" {
+    const allocator = std.testing.allocator;
+
     const payload = "\xa4\x01\x58\x20\xc0\x39\x91\xac\x3d\xff\x02\xba\x1e\x52\x0f\xc5\x9b\x2d\x34\x77\x4a\x64\x1a\x4c\x42\x5a\xbd\x31\x3d\x93\x10\x61\xff\xbd\x1a\x5c\x02\xa2\x62\x69\x64\x69\x6c\x6f\x63\x61\x6c\x68\x6f\x73\x74\x64\x6e\x61\x6d\x65\x74\x73\x77\x65\x65\x74\x20\x68\x6f\x6d\x65\x20\x6c\x6f\x63\x61\x6c\x68\x6f\x73\x74\x03\xa3\x62\x69\x64\x58\x20\x78\x1c\x78\x60\xad\x88\xd2\x63\x32\x62\x2a\xf1\x74\x5d\xed\xb2\xe7\xa4\x2b\x44\x89\x29\x39\xc5\x56\x64\x01\x27\x0d\xbb\xc4\x49\x64\x6e\x61\x6d\x65\x6a\x6a\x6f\x68\x6e\x20\x73\x6d\x69\x74\x68\x6b\x64\x69\x73\x70\x6c\x61\x79\x4e\x61\x6d\x65\x66\x6a\x73\x6d\x69\x74\x68\x04\x81\xa2\x63\x61\x6c\x67\x26\x64\x74\x79\x70\x65\x6a\x70\x75\x62\x6c\x69\x63\x2d\x6b\x65\x79";
 
-    const di = try cbor.DataItem.new(payload);
+    var reader = std.Io.Reader.fixed(payload);
+    var di = try cbor.DataItem.new(&reader);
 
-    const mcp = try cbor.parse(@This(), di, .{});
+    const mcp = try di.decode(@This(), .{
+        .allocator = allocator,
+    });
+    defer mcp.deinit(allocator);
 
     try std.testing.expectEqualSlices(u8, "\xc0\x39\x91\xac\x3d\xff\x02\xba\x1e\x52\x0f\xc5\x9b\x2d\x34\x77\x4a\x64\x1a\x4c\x42\x5a\xbd\x31\x3d\x93\x10\x61\xff\xbd\x1a\x5c", &mcp.clientDataHash);
-    try std.testing.expectEqualSlices(u8, "localhost", mcp.rp.id.get());
-    try std.testing.expectEqualSlices(u8, "sweet home localhost", mcp.rp.name.?.get());
-    try std.testing.expectEqualSlices(u8, "\x78\x1c\x78\x60\xad\x88\xd2\x63\x32\x62\x2a\xf1\x74\x5d\xed\xb2\xe7\xa4\x2b\x44\x89\x29\x39\xc5\x56\x64\x01\x27\x0d\xbb\xc4\x49", mcp.user.id.get());
-    try std.testing.expectEqualSlices(u8, "john smith", mcp.user.name.?.get());
-    try std.testing.expectEqualSlices(u8, "jsmith", mcp.user.displayName.?.get());
-    try std.testing.expectEqual(mcp.pubKeyCredParams.get()[0].alg, cbor.cose.Algorithm.Es256);
-    try std.testing.expectEqual(mcp.pubKeyCredParams.get()[0].type, .@"public-key");
+    try std.testing.expectEqualSlices(u8, "localhost", mcp.rp.id);
+    try std.testing.expectEqualSlices(u8, "sweet home localhost", mcp.rp.name.?);
+    try std.testing.expectEqualSlices(u8, "\x78\x1c\x78\x60\xad\x88\xd2\x63\x32\x62\x2a\xf1\x74\x5d\xed\xb2\xe7\xa4\x2b\x44\x89\x29\x39\xc5\x56\x64\x01\x27\x0d\xbb\xc4\x49", mcp.user.id);
+    try std.testing.expectEqualSlices(u8, "john smith", mcp.user.name.?);
+    try std.testing.expectEqualSlices(u8, "jsmith", mcp.user.displayName.?);
+    try std.testing.expectEqual(mcp.pubKeyCredParams[0].alg, cbor.cose.Algorithm.Es256);
+    try std.testing.expectEqual(mcp.pubKeyCredParams[0].type, .@"public-key");
 }
 
 test "make credential stringify 1" {
@@ -137,18 +116,122 @@ test "make credential stringify 1" {
         .rp = try RelyingParty.new(
             "localhost",
             "sweet home localhost",
+            allocator,
         ),
         .user = try User.new(
             "\x78\x1c\x78\x60\xad\x88\xd2\x63\x32\x62\x2a\xf1\x74\x5d\xed\xb2\xe7\xa4\x2b\x44\x89\x29\x39\xc5\x56\x64\x01\x27\x0d\xbb\xc4\x49",
             "john smith",
             "jsmith",
+            allocator,
         ),
-        .pubKeyCredParams = (try dt.ABSPublicKeyCredentialParameters.fromSlice(&.{
+        .pubKeyCredParams = try allocator.dupe(PublicKeyCredentialParameters, &.{
             .{ .alg = .Es256, .type = .@"public-key" },
-        })).?,
+        }),
     };
+    defer mcp.deinit(allocator);
 
-    try cbor.stringify(mcp, .{}, &x.writer);
+    try cbor.DataItem.encode(&x.writer, mcp, .{});
 
     try std.testing.expectEqualSlices(u8, payload, x.written());
+}
+
+test "decode makeCredential with hmac-secret request" {
+    const allocator = std.testing.allocator;
+
+    const req = "\xa8\x01\x58\x20\x0d\x9c\xd8\x0e\x47\xbf\x2e\x17\x4f\xea\x2d\xe9\x44\x06\x59\xc5\x73\x50\xe0\x4b\xd6\x39\x2c\x42\xca\x7a\x67\x92\xdf\x4e\x9a\x1e\x02\xa2\x62\x69\x64\x78\x2e\x77\x65\x62\x61\x75\x74\x68\x6e\x2d\x70\x61\x73\x73\x6b\x65\x79\x73\x2d\x70\x72\x66\x2d\x64\x65\x6d\x6f\x2e\x65\x78\x70\x6c\x6f\x72\x65\x2e\x63\x6f\x72\x62\x61\x64\x6f\x2e\x63\x6f\x6d\x64\x6e\x61\x6d\x65\x71\x57\x65\x62\x41\x75\x74\x68\x6e\x20\x50\x52\x46\x20\x44\x65\x6d\x6f\x03\xa3\x62\x69\x64\x44\x01\x02\x03\x04\x64\x6e\x61\x6d\x65\x78\x1c\x63\x72\x65\x61\x74\x65\x64\x2d\x77\x69\x74\x68\x2d\x70\x72\x66\x40\x63\x6f\x72\x62\x61\x64\x6f\x2e\x63\x6f\x6d\x6b\x64\x69\x73\x70\x6c\x61\x79\x4e\x61\x6d\x65\x78\x1c\x63\x72\x65\x61\x74\x65\x64\x2d\x77\x69\x74\x68\x2d\x70\x72\x66\x40\x63\x6f\x72\x62\x61\x64\x6f\x2e\x63\x6f\x6d\x04\x81\xa2\x63\x61\x6c\x67\x26\x64\x74\x79\x70\x65\x6a\x70\x75\x62\x6c\x69\x63\x2d\x6b\x65\x79\x06\xa4\x63\x70\x72\x66\xa1\x64\x65\x76\x61\x6c\xa1\x65\x66\x69\x72\x73\x74\x58\x20\x11\x33\x44\x91\x82\x4b\x86\x5f\x31\x29\x7e\xc6\xc8\x74\xdf\x9c\xb9\x50\x68\x4f\xf2\x27\xfd\xfe\xf0\x86\xa3\x34\xee\xe8\xd2\x21\x6b\x63\x72\x65\x64\x50\x72\x6f\x74\x65\x63\x74\x02\x6b\x68\x6d\x61\x63\x2d\x73\x65\x63\x72\x65\x74\xf5\x6e\x68\x6d\x61\x63\x2d\x73\x65\x63\x72\x65\x74\x2d\x6d\x63\xa4\x01\xa5\x01\x02\x03\x38\x18\x20\x01\x21\x58\x20\x2b\x28\xc5\x0f\x1b\x06\x9e\x9f\xb9\xd8\x36\x7f\x2e\x07\x93\x7f\xf8\x47\x2d\xc0\x99\x9c\x2c\x70\x1d\x7b\xec\xca\xe6\x1d\xab\x12\x22\x58\x20\xed\xb7\xe2\xe7\xd9\xd7\x0f\x49\x61\x12\xf1\x3f\xa6\x77\x2f\xa7\x29\x17\x87\x50\x15\xd6\x7a\x30\x48\x2c\xc1\x27\xa9\xdc\xb1\x88\x02\x58\x30\xe4\x07\xb2\x12\xa6\x60\x2a\x18\xc6\xe6\x1d\xc8\x42\x32\x85\xf9\x93\x43\x9d\x74\x6c\x4c\x44\xaa\x15\xdc\x33\x97\xce\x94\xbe\x6f\x98\x54\xee\x90\x0b\x9d\xc1\x33\x01\xec\xa0\x12\x0a\x56\x50\x36\x03\x58\x20\x6e\x1c\xc0\xab\x21\x9e\x83\x60\x11\xf1\x95\xe6\xb2\xfe\x71\x59\x5b\x46\x0e\xe2\x98\x1c\x54\x32\x4a\x7e\xc8\x48\xbd\xc6\x89\xf4\x04\x02\x07\xa1\x62\x72\x6b\xf5\x08\x58\x20\x91\x66\x93\x99\x05\x55\x44\x3d\x1e\xba\x49\xe4\xd9\x6e\x80\xd1\x72\xe7\x29\xa7\x04\x10\x5c\xf9\x4d\x2a\xf8\xcf\xc8\x4d\xe9\x48\x09\x02";
+
+    var reader = std.Io.Reader.fixed(req);
+    var di = try cbor.DataItem.new(&reader);
+
+    const decoded = try di.decode(@This(), .{
+        .allocator = allocator,
+    });
+    defer decoded.deinit(allocator);
+
+    try std.testing.expectEqualSlices(u8, "\x0d\x9c\xd8\x0e\x47\xbf\x2e\x17\x4f\xea\x2d\xe9\x44\x06\x59\xc5\x73\x50\xe0\x4b\xd6\x39\x2c\x42\xca\x7a\x67\x92\xdf\x4e\x9a\x1e", decoded.clientDataHash[0..]);
+    try std.testing.expectEqualSlices(u8, "webauthn-passkeys-prf-demo.explore.corbado.com", decoded.rp.id);
+    try std.testing.expectEqualSlices(u8, "WebAuthn PRF Demo", decoded.rp.name.?);
+    try std.testing.expectEqualSlices(u8, "\x01\x02\x03\x04", decoded.user.id);
+    try std.testing.expectEqualSlices(u8, "created-with-prf@corbado.com", decoded.user.name.?);
+    try std.testing.expectEqualSlices(u8, "created-with-prf@corbado.com", decoded.user.displayName.?);
+    try std.testing.expectEqual(@as(usize, 1), decoded.pubKeyCredParams.len);
+    try std.testing.expectEqual(cbor.cose.Algorithm.Es256, decoded.pubKeyCredParams[0].alg);
+    try std.testing.expectEqual(fido.common.PublicKeyCredentialType.@"public-key", decoded.pubKeyCredParams[0].type);
+
+    try std.testing.expectEqual(fido.ctap.extensions.CredentialCreationPolicy.userVerificationOptionalWithCredentialIDList, decoded.extensions.?.credProtect.?);
+    try std.testing.expect(decoded.extensions.?.@"hmac-secret".?.create);
+
+    try std.testing.expectEqual(cbor.cose.KeyType.Ec2, decoded.extensions.?.@"hmac-secret-mc".?.get.keyAgreement.kty);
+    try std.testing.expectEqual(cbor.cose.Algorithm.EcdhEsHkdf256, decoded.extensions.?.@"hmac-secret-mc".?.get.keyAgreement.alg);
+    try std.testing.expectEqual(cbor.cose.Curve.P256, decoded.extensions.?.@"hmac-secret-mc".?.get.keyAgreement.crv);
+    try std.testing.expectEqualSlices(u8, "\x2b\x28\xc5\x0f\x1b\x06\x9e\x9f\xb9\xd8\x36\x7f\x2e\x07\x93\x7f\xf8\x47\x2d\xc0\x99\x9c\x2c\x70\x1d\x7b\xec\xca\xe6\x1d\xab\x12", decoded.extensions.?.@"hmac-secret-mc".?.get.keyAgreement.x.?);
+    try std.testing.expectEqualSlices(u8, "\xed\xb7\xe2\xe7\xd9\xd7\x0f\x49\x61\x12\xf1\x3f\xa6\x77\x2f\xa7\x29\x17\x87\x50\x15\xd6\x7a\x30\x48\x2c\xc1\x27\xa9\xdc\xb1\x88", decoded.extensions.?.@"hmac-secret-mc".?.get.keyAgreement.y.?);
+    try std.testing.expectEqualSlices(u8, "\xe4\x07\xb2\x12\xa6\x60\x2a\x18\xc6\xe6\x1d\xc8\x42\x32\x85\xf9\x93\x43\x9d\x74\x6c\x4c\x44\xaa\x15\xdc\x33\x97\xce\x94\xbe\x6f\x98\x54\xee\x90\x0b\x9d\xc1\x33\x01\xec\xa0\x12\x0a\x56\x50\x36", decoded.extensions.?.@"hmac-secret-mc".?.get.saltEnc);
+    try std.testing.expectEqualSlices(u8, "\x6e\x1c\xc0\xab\x21\x9e\x83\x60\x11\xf1\x95\xe6\xb2\xfe\x71\x59\x5b\x46\x0e\xe2\x98\x1c\x54\x32\x4a\x7e\xc8\x48\xbd\xc6\x89\xf4", decoded.extensions.?.@"hmac-secret-mc".?.get.saltAuth);
+    try std.testing.expectEqual(fido.ctap.pinuv.common.PinProtocol.V2, decoded.extensions.?.@"hmac-secret-mc".?.get.pinUvAuthProtocol.?);
+
+    try std.testing.expect(decoded.options.?.rk.?);
+
+    try std.testing.expectEqualSlices(u8, "\x91\x66\x93\x99\x05\x55\x44\x3d\x1e\xba\x49\xe4\xd9\x6e\x80\xd1\x72\xe7\x29\xa7\x04\x10\x5c\xf9\x4d\x2a\xf8\xcf\xc8\x4d\xe9\x48", decoded.pinUvAuthParam.?.v2[0..]);
+    try std.testing.expectEqual(PinProtocol.V2, decoded.pinUvAuthProtocol.?);
+}
+
+test "encode makeCredential with hmac-secret request" {
+    const allocator = std.testing.allocator;
+
+    const res = "\xa8\x01\x58\x20\x0d\x9c\xd8\x0e\x47\xbf\x2e\x17\x4f\xea\x2d\xe9\x44\x06\x59\xc5\x73\x50\xe0\x4b\xd6\x39\x2c\x42\xca\x7a\x67\x92\xdf\x4e\x9a\x1e\x02\xa2\x62\x69\x64\x78\x2e\x77\x65\x62\x61\x75\x74\x68\x6e\x2d\x70\x61\x73\x73\x6b\x65\x79\x73\x2d\x70\x72\x66\x2d\x64\x65\x6d\x6f\x2e\x65\x78\x70\x6c\x6f\x72\x65\x2e\x63\x6f\x72\x62\x61\x64\x6f\x2e\x63\x6f\x6d\x64\x6e\x61\x6d\x65\x71\x57\x65\x62\x41\x75\x74\x68\x6e\x20\x50\x52\x46\x20\x44\x65\x6d\x6f\x03\xa3\x62\x69\x64\x44\x01\x02\x03\x04\x64\x6e\x61\x6d\x65\x78\x1c\x63\x72\x65\x61\x74\x65\x64\x2d\x77\x69\x74\x68\x2d\x70\x72\x66\x40\x63\x6f\x72\x62\x61\x64\x6f\x2e\x63\x6f\x6d\x6b\x64\x69\x73\x70\x6c\x61\x79\x4e\x61\x6d\x65\x78\x1c\x63\x72\x65\x61\x74\x65\x64\x2d\x77\x69\x74\x68\x2d\x70\x72\x66\x40\x63\x6f\x72\x62\x61\x64\x6f\x2e\x63\x6f\x6d\x04\x81\xa2\x63\x61\x6c\x67\x26\x64\x74\x79\x70\x65\x6a\x70\x75\x62\x6c\x69\x63\x2d\x6b\x65\x79\x06\xa3\x6b\x63\x72\x65\x64\x50\x72\x6f\x74\x65\x63\x74\x02\x6b\x68\x6d\x61\x63\x2d\x73\x65\x63\x72\x65\x74\xf5\x6e\x68\x6d\x61\x63\x2d\x73\x65\x63\x72\x65\x74\x2d\x6d\x63\xa4\x01\xa5\x01\x02\x03\x38\x18\x20\x01\x21\x58\x20\x2b\x28\xc5\x0f\x1b\x06\x9e\x9f\xb9\xd8\x36\x7f\x2e\x07\x93\x7f\xf8\x47\x2d\xc0\x99\x9c\x2c\x70\x1d\x7b\xec\xca\xe6\x1d\xab\x12\x22\x58\x20\xed\xb7\xe2\xe7\xd9\xd7\x0f\x49\x61\x12\xf1\x3f\xa6\x77\x2f\xa7\x29\x17\x87\x50\x15\xd6\x7a\x30\x48\x2c\xc1\x27\xa9\xdc\xb1\x88\x02\x58\x30\xe4\x07\xb2\x12\xa6\x60\x2a\x18\xc6\xe6\x1d\xc8\x42\x32\x85\xf9\x93\x43\x9d\x74\x6c\x4c\x44\xaa\x15\xdc\x33\x97\xce\x94\xbe\x6f\x98\x54\xee\x90\x0b\x9d\xc1\x33\x01\xec\xa0\x12\x0a\x56\x50\x36\x03\x58\x20\x6e\x1c\xc0\xab\x21\x9e\x83\x60\x11\xf1\x95\xe6\xb2\xfe\x71\x59\x5b\x46\x0e\xe2\x98\x1c\x54\x32\x4a\x7e\xc8\x48\xbd\xc6\x89\xf4\x04\x02\x07\xa1\x62\x72\x6b\xf5\x08\x58\x20\x91\x66\x93\x99\x05\x55\x44\x3d\x1e\xba\x49\xe4\xd9\x6e\x80\xd1\x72\xe7\x29\xa7\x04\x10\x5c\xf9\x4d\x2a\xf8\xcf\xc8\x4d\xe9\x48\x09\x02";
+
+    const params: []const PublicKeyCredentialParameters = &.{
+        .{ .alg = .Es256, .type = .@"public-key" },
+    };
+
+    const response = @This(){
+        .clientDataHash = "\x0d\x9c\xd8\x0e\x47\xbf\x2e\x17\x4f\xea\x2d\xe9\x44\x06\x59\xc5\x73\x50\xe0\x4b\xd6\x39\x2c\x42\xca\x7a\x67\x92\xdf\x4e\x9a\x1e".*,
+        .rp = .{
+            .id = try allocator.dupe(u8, "webauthn-passkeys-prf-demo.explore.corbado.com"),
+            .name = try allocator.dupe(u8, "WebAuthn PRF Demo"),
+        },
+        .user = .{
+            .id = try allocator.dupe(u8, "\x01\x02\x03\x04"),
+            .name = try allocator.dupe(u8, "created-with-prf@corbado.com"),
+            .displayName = try allocator.dupe(u8, "created-with-prf@corbado.com"),
+        },
+        .pubKeyCredParams = try allocator.dupe(
+            PublicKeyCredentialParameters,
+            params,
+        ),
+        .extensions = .{
+            .credProtect = .userVerificationOptionalWithCredentialIDList,
+            .@"hmac-secret" = .{ .create = true },
+            .@"hmac-secret-mc" = .{
+                .get = .{
+                    .keyAgreement = .{
+                        .kty = .Ec2,
+                        .alg = .EcdhEsHkdf256,
+                        .crv = .P256,
+                        .x = try allocator.dupe(u8, "\x2b\x28\xc5\x0f\x1b\x06\x9e\x9f\xb9\xd8\x36\x7f\x2e\x07\x93\x7f\xf8\x47\x2d\xc0\x99\x9c\x2c\x70\x1d\x7b\xec\xca\xe6\x1d\xab\x12"),
+                        .y = try allocator.dupe(u8, "\xed\xb7\xe2\xe7\xd9\xd7\x0f\x49\x61\x12\xf1\x3f\xa6\x77\x2f\xa7\x29\x17\x87\x50\x15\xd6\x7a\x30\x48\x2c\xc1\x27\xa9\xdc\xb1\x88"),
+                    },
+                    .saltEnc = try allocator.dupe(u8, "\xe4\x07\xb2\x12\xa6\x60\x2a\x18\xc6\xe6\x1d\xc8\x42\x32\x85\xf9\x93\x43\x9d\x74\x6c\x4c\x44\xaa\x15\xdc\x33\x97\xce\x94\xbe\x6f\x98\x54\xee\x90\x0b\x9d\xc1\x33\x01\xec\xa0\x12\x0a\x56\x50\x36"),
+                    .saltAuth = try allocator.dupe(u8, "\x6e\x1c\xc0\xab\x21\x9e\x83\x60\x11\xf1\x95\xe6\xb2\xfe\x71\x59\x5b\x46\x0e\xe2\x98\x1c\x54\x32\x4a\x7e\xc8\x48\xbd\xc6\x89\xf4"),
+                    .pinUvAuthProtocol = .V2,
+                },
+            },
+        },
+        .options = .{
+            .rk = true,
+            .up = null,
+            .uv = null,
+        },
+        .pinUvAuthParam = .{ .v2 = "\x91\x66\x93\x99\x05\x55\x44\x3d\x1e\xba\x49\xe4\xd9\x6e\x80\xd1\x72\xe7\x29\xa7\x04\x10\x5c\xf9\x4d\x2a\xf8\xcf\xc8\x4d\xe9\x48".* },
+        .pinUvAuthProtocol = .V2,
+    };
+    defer response.deinit(allocator);
+
+    var out = std.Io.Writer.Allocating.init(allocator);
+    defer out.deinit();
+
+    try cbor.DataItem.encode(&out.writer, response, .{});
+
+    try std.testing.expectEqualSlices(u8, res, out.written());
 }

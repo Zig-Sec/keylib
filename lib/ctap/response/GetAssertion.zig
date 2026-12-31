@@ -42,39 +42,21 @@ userSelected: ?bool = null, // 6
 largeBlobKey: ?[]const u8 = null, // 7
 
 pub fn deinit(self: *const @This(), allocator: std.mem.Allocator) void {
+    self.credential.deinit(allocator);
+
     allocator.free(self.authData);
+
     allocator.free(self.signature);
+
+    if (self.user) |u| u.deinit(allocator);
 
     if (self.largeBlobKey) |lbk| {
         allocator.free(lbk);
     }
 }
 
-pub fn cborStringify(self: *const @This(), options: cbor.Options, out: *std.Io.Writer) !void {
-    _ = options;
-
-    try cbor.stringify(
-        self,
-        .{
-            .field_settings = &.{
-                .{ .name = "credential", .field_options = .{ .alias = "1", .serialization_type = .Integer } },
-                .{ .name = "authData", .field_options = .{ .alias = "2", .serialization_type = .Integer } },
-                .{ .name = "signature", .field_options = .{ .alias = "3", .serialization_type = .Integer } },
-                .{ .name = "user", .field_options = .{ .alias = "4", .serialization_type = .Integer } },
-                .{ .name = "numberOfCredentials", .field_options = .{ .alias = "5", .serialization_type = .Integer } },
-                .{ .name = "userSelected", .field_options = .{ .alias = "6", .serialization_type = .Integer } },
-                .{ .name = "largeBlobKey", .field_options = .{ .alias = "7", .serialization_type = .Integer } },
-            },
-            .ignore_override = true,
-        },
-        out,
-    );
-}
-
-pub fn cborParse(item: cbor.DataItem, options: cbor.Options) !@This() {
-    return try cbor.parse(@This(), item, .{
-        .allocator = options.allocator,
-        .ignore_override = true, // prevent infinite loops
+pub fn cborSettings() cbor.DataItem.Settings {
+    return .{
         .field_settings = &.{
             .{ .name = "credential", .field_options = .{ .alias = "1", .serialization_type = .Integer } },
             .{ .name = "authData", .field_options = .{ .alias = "2", .serialization_type = .Integer } },
@@ -84,5 +66,5 @@ pub fn cborParse(item: cbor.DataItem, options: cbor.Options) !@This() {
             .{ .name = "userSelected", .field_options = .{ .alias = "6", .serialization_type = .Integer } },
             .{ .name = "largeBlobKey", .field_options = .{ .alias = "7", .serialization_type = .Integer } },
         },
-    });
+    };
 }

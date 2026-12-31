@@ -20,7 +20,7 @@ pub fn authenticatorGetInfo(
     auth.settings.forcePINChange = settings.force_pin_change;
     auth.settings.options.alwaysUv = settings.always_uv;
 
-    cbor.stringify(auth.settings, .{}, out) catch {
+    cbor.DataItem.encode(out, auth.settings, .{}) catch {
         return fido.ctap.StatusCodes.ctap1_err_other;
     };
     return fido.ctap.StatusCodes.ctap1_err_success;
