@@ -226,8 +226,8 @@ pub const Auth = struct {
 
     /// Given a set of credential parameters, select the first algorithm that is also supported by the authenticator.
     pub fn selectSignatureAlgorithm(self: *@This(), params: []const PublicKeyCredentialParameters) ?cbor.cose.Algorithm {
-        for (params) |param| {
-            for (self.settings.algorithms) |alg| {
+        for (self.settings.algorithms) |alg| {
+            for (params) |param| {
                 if (param.alg == alg.alg) {
                     return alg.alg;
                 }
